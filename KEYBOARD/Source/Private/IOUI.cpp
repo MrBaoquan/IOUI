@@ -18,6 +18,14 @@ HWND g_targetWindow = NULL;
 WNDPROC g_originalWndProc = NULL;
 bool g_rawInputRegistered = false;
 
+// Unity 新输入系统对抗相关变量
+bool g_enableReregister = true;     // 是否启用重新注册机制
+int g_startupRetryCount = 3;        // 启动时重试次数
+volatile bool g_isReregistering = false;  // 是否正在重新注册（防止重复触发）
+
+// 前向声明
+void ReregisterRawInputAsync(int retryCount);
+
 // 当前缓存的待处理的组合键记录
 std::vector<std::string> g_cachedComboKeys;
 
@@ -110,6 +118,14 @@ LRESULT CALLBACK SubclassWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         }
     }
     
+    // 对抗 Unity 新输入系统：窗口获取焦点时异步重新注册 Raw Input
+    // 使用异步方式，不阻塞窗口消息处理
+    if (g_enableReregister) {
+        if (msg == WM_SETFOCUS || (msg == WM_ACTIVATE && LOWORD(wParam) != WA_INACTIVE)) {
+            ReregisterRawInputAsync(3);
+        }
+    }
+    
     // 调用原始窗口过程
     if (g_originalWndProc) {
         return CallWindowProc(g_originalWndProc, hwnd, msg, wParam, lParam);
@@ -187,7 +203,61 @@ BOOL InstallRawInput()
     }
     
     g_rawInputRegistered = true;
+    
+    // 对抗 Unity 新输入系统：启动时异步重试注册（不阻塞主线程）
+    if (g_enableReregister && g_startupRetryCount > 1) {
+        ReregisterRawInputAsync(g_startupRetryCount);
+    }
+    
     return TRUE;
+}
+
+// 异步重新注册线程函数
+DWORD WINAPI ReregisterThreadProc(LPVOID lpParam)
+{
+    int retryCount = (int)(INT_PTR)lpParam;
+    
+    if (!g_targetWindow || !g_rawInputRegistered) {
+        g_isReregistering = false;
+        return FALSE;
+    }
+    
+    RAWINPUTDEVICE rid;
+    rid.usUsagePage = 0x01;
+    rid.usUsage = 0x06;
+    rid.dwFlags = RIDEV_INPUTSINK;
+    rid.hwndTarget = g_targetWindow;
+    
+    // 尝试多次注册，对抗 Unity 输入系统
+    for (int i = 0; i < retryCount; ++i) {
+        if (RegisterRawInputDevices(&rid, 1, sizeof(rid))) {
+            g_isReregistering = false;
+            return TRUE;
+        }
+        Sleep(50);  // 每次重试间隔 50ms
+    }
+    
+    g_isReregistering = false;
+    return FALSE;
+}
+
+// 异步重新注册 Raw Input（不阻塞主线程）
+void ReregisterRawInputAsync(int retryCount)
+{
+    // 防止重复触发
+    if (g_isReregistering) {
+        return;
+    }
+    
+    g_isReregistering = true;
+    
+    // 创建后台线程处理重新注册
+    HANDLE hThread = CreateThread(NULL, 0, ReregisterThreadProc, (LPVOID)(INT_PTR)retryCount, 0, NULL);
+    if (hThread) {
+        CloseHandle(hThread);  // 分离线程，自动清理
+    } else {
+        g_isReregistering = false;
+    }
 }
 
 BOOL UninstallRawInput()

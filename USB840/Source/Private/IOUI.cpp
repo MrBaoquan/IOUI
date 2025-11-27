@@ -42,13 +42,28 @@ void CreateDevice()
 	device_num = usb_find_devices();
 	busses = usb_get_busses(); 
 
-	udev_vec.resize(device_num);
-	deviceOpend.resize(device_num, false);
+	// 第一步：统计USB840设备数量
+	int usb840_count = 0;
+	for (bus = busses; bus; bus = bus->next)
+	{
+		for (dev = bus->devices; dev; dev = dev->next)
+		{
+			struct usb_device_descriptor* desc = &(dev->descriptor);
+			if ((desc->idVendor == 0x0471) && (desc->idProduct == 0x2378))
+			{
+				usb840_count++;
+			}
+		}
+	}
 
+	// 第二步：用实际USB840设备数量resize数组
+	udev_vec.resize(usb840_count);
+	deviceOpend.resize(usb840_count, false);
+
+	// 第三步：打开设备并填充句柄
 	int deviceID = 0;
 	for (bus = busses; bus; bus = bus->next)
 	{
-		//struct usb_device *dev;    
 		for (dev = bus->devices; dev; dev = dev->next)
 		{
 			struct usb_device_descriptor* desc = &(dev->descriptor);

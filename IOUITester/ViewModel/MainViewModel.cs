@@ -39,6 +39,9 @@ namespace IOUITester.ViewModel
                                 {
                                     ioDev1.SetDO(IOKeyCode.OAxis_00, 1);
                                     ioDev1.SetDO(IOKeyCode.OAxis_02, 1);
+
+                                    IODeviceController.Unload();
+                                    IODeviceController.Load();
                                 }
                                 else if (_key == "B")
                                 {
@@ -50,7 +53,9 @@ namespace IOUITester.ViewModel
                                     ioDev1.SetDO(IOKeyCode.OAxis_250, 64);
                                 }
 
-                                Debug.WriteLine("D1 " + _key + " Pressed");
+                                Debug.WriteLine(
+                                    $"[{DateTime.Now:HH:mm:ss.fff}] ComboKey [{_key}] Pressed"
+                                );
                                 // ioDev1.SetDOOn("Output");
                             }
                         );
@@ -60,59 +65,23 @@ namespace IOUITester.ViewModel
                             InputEvent.IE_Released,
                             _key =>
                             {
-                                Debug.WriteLine("D1 " + _key + " Released");
+                                Debug.WriteLine(
+                                    $"[{DateTime.Now:HH:mm:ss.fff}] ComboKey [{_key}] Released"
+                                );
 
                                 // ioDev1.SetDOOff("Output");
                             }
                         );
                     });
 
-                ioDev1.BindAxisKey(IOKeyCode.Axis_00, _val =>
-                {
-                    Debug.WriteLine(_val);
-                });
-
-                //Observable.Interval(TimeSpan.FromMilliseconds(500))
-                //    .ObserveOn(RxApp.MainThreadScheduler)
-                //    .Subscribe(_ =>
-                //    {
-                //        if (_ % 2 == 0)
-                //        {
-                //            Debug.WriteLine("Load...");
-                //            IODeviceController.Load();
-                //            var ioDev1 = IODeviceController.GetIODevice($"extDev1");
-
-                //            Enumerable.Range(0, 4)
-                //                .ToList().ForEach(_idx =>
-                //                {
-                //                    ioDev1.BindAction($"PlayVideo_{_idx}", InputEvent.IE_Pressed, _key =>
-                //                    {
-                //                        Debug.WriteLine("D1 " + _key + " Pressed");
-                //                    });
-                //                });
-
-                //            ioDev1.BindAxisKey(IOKeyCode.Button_00, _val =>
-                //            {
-                //                Debug.WriteLine(_val);
-                //            });
-                //        }
-                //        else
-                //        {
-                //            Debug.WriteLine("UnLoad...");
-                //            IODeviceController.Unload();
-                //        }
-                //    }).DisposeWith(disposables);
-
+                // Update 定时器
                 Observable
                     .Interval(TimeSpan.FromMilliseconds(50))
                     .ObserveOn(RxApp.MainThreadScheduler)
-                    .Subscribe(_ =>
-                    {
-                        //Debug.WriteLine("update -- .");
-                        IODeviceController.Update();
-                    })
+                    .Subscribe(_ => IODeviceController.Update())
                     .DisposeWith(disposables);
 
+                // 清理
                 Disposable
                     .Create(() =>
                     {

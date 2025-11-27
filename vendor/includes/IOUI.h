@@ -75,6 +75,8 @@ extern "C"
     * @param OutADStatus : 输出模拟量状态 int32_t[255] 支持更大范围的数据
     * @return 成功返回1 否则返回 0
     */
+    IOUI_API int __stdcall GetDeviceAD(uint8 deviceIndex, short* OutADStatus);
+    // 新版
     IOUI_API int __stdcall GetDeviceAD_INT(uint8 deviceIndex, int32_t* OutADStatus);
 
     /**

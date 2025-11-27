@@ -3,6 +3,11 @@
  *  CreateTime: 2018-5-16 10:44
  *  Email: mrma617@gmail.com
  */
+
+#ifndef IOUI_EXPORTS
+#define IOUI_EXPORTS
+#endif
+
 #include <stdlib.h>
 #include <algorithm>
 #include "IOUI.h"
@@ -41,6 +46,19 @@ std::map<int, InputChannelState> g_inputStates;
 // 临界区保护共享数据
 CRITICAL_SECTION g_dataCS;
 
+// 组合键映射和配置相关全局变量（需要在 UninstallRawInput 之前声明）
+std::map<std::string, int> g_comboKeysMap;
+mINI::INIFile* g_iniFIle = nullptr;
+mINI::INIStructure* g_iniStructure = nullptr;
+
+// Unity 新输入系统对抗相关变量
+bool g_enableReregister = true;     // 是否启用重新注册机制
+int g_startupRetryCount = 3;        // 启动时重试次数
+volatile bool g_isReregistering = false;  // 是否正在重新注册（防止重复触发）
+
+// 前向声明
+void ReregisterRawInputAsync(int retryCount);
+
 // 获取按键名称（从虚拟键码和扫描码）
 std::string GetKeyNameFromRawInput(USHORT vKey, USHORT scanCode, USHORT flags)
 {
@@ -62,9 +80,38 @@ std::string GetKeyNameFromRawInput(USHORT vKey, USHORT scanCode, USHORT flags)
     return std::string(keyName);
 }
 
+// 安全调用窗口过程的辅助函数（隔离 SEH，避免与 C++ 对象展开冲突）
+static LRESULT SafeCallWindowProc(WNDPROC proc, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    if (!proc || !IsWindow(hwnd)) {
+        return DefWindowProc(hwnd, msg, wParam, lParam);
+    }
+    
+    __try {
+        return CallWindowProc(proc, hwnd, msg, wParam, lParam);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+        // 捕获到异常，说明窗口过程已失效
+        return DefWindowProc(hwnd, msg, wParam, lParam);
+    }
+}
+
 // 子类化的窗口过程，拦截 WM_INPUT 消息
 LRESULT CALLBACK SubclassWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+    // 检查是否已经卸载，避免访问已删除的临界区
+    if (!g_rawInputRegistered) {
+        return DefWindowProc(hwnd, msg, wParam, lParam);
+    }
+    
+    // 对抗 Unity 新输入系统：窗口获取焦点时异步重新注册 Raw Input
+    // 使用异步方式，不阻塞窗口消息处理
+    if (g_enableReregister) {
+        if (msg == WM_SETFOCUS || (msg == WM_ACTIVATE && LOWORD(wParam) != WA_INACTIVE)) {
+            ReregisterRawInputAsync(3);
+        }
+    }
+    
     if (msg == WM_INPUT)
     {
         UINT dwSize = 0;
@@ -88,28 +135,24 @@ LRESULT CALLBACK SubclassWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     {
                         std::string keyName = GetKeyNameFromRawInput(vKey, scanCode, flags);
                         
-#ifdef _DEBUG
-                        std::ostringstream dbgStream;
-                        dbgStream << "Key Released: " << keyName << " (vKey: " << vKey << ")\n";
-                        OutputDebugStringA(dbgStream.str().c_str());
-#endif
-                        
-                        EnterCriticalSection(&g_dataCS);
-                        
-                        if (g_terminalKey == keyName) {
-                            if (!g_currentComboKey.empty()) {
-                                g_cachedComboKeys.push_back(g_currentComboKey);
-                                g_currentComboKey.clear();
+                        // 使用 TryEnterCriticalSection 避免阻塞
+                        if (TryEnterCriticalSection(&g_dataCS))
+                        {
+                            if (g_terminalKey == keyName) {
+                                if (!g_currentComboKey.empty()) {
+                                    g_cachedComboKeys.push_back(g_currentComboKey);
+                                    g_currentComboKey.clear();
+                                }
                             }
+                            else {
+                                if (!g_currentComboKey.empty())
+                                    g_currentComboKey += "|" + keyName;
+                                else
+                                    g_currentComboKey = keyName;
+                            }
+                            
+                            LeaveCriticalSection(&g_dataCS);
                         }
-                        else {
-                            if (!g_currentComboKey.empty())
-                                g_currentComboKey += "|" + keyName;
-                            else
-                                g_currentComboKey = keyName;
-                        }
-                        
-                        LeaveCriticalSection(&g_dataCS);
                     }
                 }
             }
@@ -117,11 +160,8 @@ LRESULT CALLBACK SubclassWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         }
     }
     
-    // 调用原始窗口过程
-    if (g_originalWndProc) {
-        return CallWindowProc(g_originalWndProc, hwnd, msg, wParam, lParam);
-    }
-    return DefWindowProc(hwnd, msg, wParam, lParam);
+    // 安全调用原始窗口过程
+    return SafeCallWindowProc(g_originalWndProc, hwnd, msg, wParam, lParam);
 }
 
 // 枚举窗口的回调函数
@@ -142,6 +182,62 @@ BOOL CALLBACK EnumWindowsProc(HWND hwnd, LPARAM lParam)
         }
     }
     return TRUE;  // 继续枚举
+}
+
+// 异步重新注册线程函数
+DWORD WINAPI ReregisterThreadProc(LPVOID lpParam)
+{
+    int retryCount = (int)(INT_PTR)lpParam;
+    
+    if (!g_targetWindow || !g_rawInputRegistered) {
+        g_isReregistering = false;
+        return FALSE;
+    }
+    
+    RAWINPUTDEVICE rid;
+    rid.usUsagePage = 0x01;
+    rid.usUsage = 0x06;
+    rid.dwFlags = RIDEV_INPUTSINK;
+    rid.hwndTarget = g_targetWindow;
+    
+    // 尝试多次注册，对抗 Unity 输入系统
+    for (int i = 0; i < retryCount; ++i) {
+        if (RegisterRawInputDevices(&rid, 1, sizeof(rid))) {
+#ifdef _DEBUG
+            if (i > 0) {
+                OutputDebugStringA("[COMBOKEYS] Raw Input re-registered successfully after retries.\n");
+            }
+#endif
+            g_isReregistering = false;
+            return TRUE;
+        }
+        Sleep(50);  // 每次重试间隔 50ms
+    }
+    
+#ifdef _DEBUG
+    OutputDebugStringA("[COMBOKEYS] Failed to re-register Raw Input after retries.\n");
+#endif
+    g_isReregistering = false;
+    return FALSE;
+}
+
+// 异步重新注册 Raw Input（不阻塞主线程）
+void ReregisterRawInputAsync(int retryCount = 3)
+{
+    // 防止重复触发
+    if (g_isReregistering) {
+        return;
+    }
+    
+    g_isReregistering = true;
+    
+    // 创建后台线程处理重新注册
+    HANDLE hThread = CreateThread(NULL, 0, ReregisterThreadProc, (LPVOID)(INT_PTR)retryCount, 0, NULL);
+    if (hThread) {
+        CloseHandle(hThread);  // 分离线程，自动清理
+    } else {
+        g_isReregistering = false;
+    }
 }
 
 BOOL InstallRawInput()
@@ -199,31 +295,55 @@ BOOL InstallRawInput()
     }
     
     g_rawInputRegistered = true;
+    
+    // 对抗 Unity 新输入系统：启动时异步重试注册（不阻塞主线程）
+    if (g_enableReregister && g_startupRetryCount > 1) {
+        ReregisterRawInputAsync(g_startupRetryCount);
+    }
+    
     return TRUE;
 }
 
 BOOL UninstallRawInput()
 {
-    if (g_rawInputRegistered) {
-        // 取消注册 Raw Input
-        RAWINPUTDEVICE rid;
-        rid.usUsagePage = 0x01;
-        rid.usUsage = 0x06;
-        rid.dwFlags = RIDEV_REMOVE;
-        rid.hwndTarget = NULL;
-        RegisterRawInputDevices(&rid, 1, sizeof(rid));
-        
-        g_rawInputRegistered = false;
+    // 防止重复调用
+    static bool s_isUninstalling = false;
+    if (s_isUninstalling) {
+        return TRUE;
+    }
+    s_isUninstalling = true;
+    
+    // 立即清空标志和指针，阻止新的消息处理
+    g_originalWndProc = NULL;
+    g_rawInputRegistered = false;
+    
+    // 取消注册 Raw Input
+    RAWINPUTDEVICE rid;
+    rid.usUsagePage = 0x01;
+    rid.usUsage = 0x06;
+    rid.dwFlags = RIDEV_REMOVE;
+    rid.hwndTarget = NULL;
+    RegisterRawInputDevices(&rid, 1, sizeof(rid));
+    
+    // 等待消息队列清空
+    Sleep(100);
+    
+    // 注意：不恢复窗口过程，避免在窗口关闭时触发 user32.dll 崩溃
+    // IOApplication 的 UnHookWindow 已经在 DyUnload() 中提前调用
+    // 进程退出时系统会自动清理窗口资源
+    
+    // 清理数据
+    if (TryEnterCriticalSection(&g_dataCS)) {
+        g_currentComboKey.clear();
+        g_cachedComboKeys.clear();
+        g_comboKeysMap.clear();
+        LeaveCriticalSection(&g_dataCS);
     }
     
-    // 恢复原始窗口过程
-    if (g_targetWindow && g_originalWndProc) {
-        SetWindowLongPtr(g_targetWindow, GWLP_WNDPROC, (LONG_PTR)g_originalWndProc);
-        g_originalWndProc = NULL;
-    }
+    // 删除临界区
+    DeleteCriticalSection(&g_dataCS);
     
     g_targetWindow = NULL;
-    DeleteCriticalSection(&g_dataCS);
     return TRUE;
 }
 
@@ -235,10 +355,6 @@ IOUI_API DeviceInfo* __stdcall Initialize()
     devInfo.AxisCount = 0;
     return &devInfo;
 }
-
-std::map<std::string, int> g_comboKeysMap;
-mINI::INIFile* g_iniFIle = nullptr;
-mINI::INIStructure* g_iniStructure = nullptr;
 
 int AppendComboKeys(const std::string& comboKey) {
     if (g_comboKeysMap.count(comboKey) > 0) return -1;
@@ -302,6 +418,26 @@ IOUI_API int __stdcall OpenDevice(uint8 deviceIndex)
             g_inputHoldTime = 100;
         }
     }
+    
+    // 读取是否启用重新注册机制（对抗 Unity 新输入系统）
+    g_enableReregister = true;
+    if (ini.has("default") && ini["default"].has("enable_reregister")) {
+        std::string value = ini["default"]["enable_reregister"];
+        g_enableReregister = (value == "true" || value == "1" || value == "True" || value == "TRUE");
+    }
+    
+    // 读取启动重试次数
+    g_startupRetryCount = 3;
+    if (ini.has("default") && ini["default"].has("startup_retry_count")) {
+        try {
+            g_startupRetryCount = std::stoi(ini["default"]["startup_retry_count"]);
+            if (g_startupRetryCount < 1) g_startupRetryCount = 1;
+            if (g_startupRetryCount > 10) g_startupRetryCount = 10;
+        }
+        catch (...) {
+            g_startupRetryCount = 3;
+        }
+    }
 
     for (int _idx = 0; _idx < devInfo.InputCount; ++_idx)
     {
@@ -319,10 +455,21 @@ IOUI_API int __stdcall OpenDevice(uint8 deviceIndex)
 
 IOUI_API int __stdcall CloseDevice(uint8 deviceIndex)
 {
+    UninstallRawInput();
+    
     g_inputStates.clear();
-    delete g_iniFIle; g_iniFIle = nullptr;
-    delete g_iniStructure; g_iniStructure = nullptr;
-    return UninstallRawInput();
+    
+    if (g_iniFIle) {
+        delete g_iniFIle;
+        g_iniFIle = nullptr;
+    }
+    
+    if (g_iniStructure) {
+        delete g_iniStructure;
+        g_iniStructure = nullptr;
+    }
+    
+    return 1;
 }
 
 IOUI_API int __stdcall SetDeviceDO(uint8 deviceIndex, short* InDOStatus)
@@ -339,9 +486,15 @@ IOUI_API int __stdcall GetDeviceDI(uint8 deviceIndex, BYTE* OutDIStatus)
 {
     ZeroMemory(OutDIStatus, sizeof(BYTE) * devInfo.InputCount);
     
+    if (!g_rawInputRegistered) {
+        return 0;
+    }
+    
     auto currentTime = std::chrono::steady_clock::now();
     
-    EnterCriticalSection(&g_dataCS);
+    if (!TryEnterCriticalSection(&g_dataCS)) {
+        return 0;
+    }
     
     // 处理新触发的组合键
     for (const std::string& _comboKey : g_cachedComboKeys)
