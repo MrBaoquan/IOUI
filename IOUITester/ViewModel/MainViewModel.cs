@@ -35,22 +35,21 @@ namespace IOUITester.ViewModel
                             InputEvent.IE_Pressed,
                             _key =>
                             {
+                                Key _param1 = "OAxis_241";
+                                Key _param2 = "OAxis_242";
                                 if (_key == "A")
                                 {
-                                    ioDev1.SetDO(IOKeyCode.OAxis_00, 1);
-                                    ioDev1.SetDO(IOKeyCode.OAxis_02, 1);
-
-                                    IODeviceController.Unload();
-                                    IODeviceController.Load();
+                                    ioDev1.SetDO(IOKeyCode.OAxis_240, 2);
+                                    ioDev1.SetDO(_param1, 0x0000);
+                                    ioDev1.SetDO(_param2, 1024);
+                                    ioDev1.DOImmediate();
                                 }
                                 else if (_key == "B")
                                 {
-                                    ioDev1.SetDO(IOKeyCode.OAxis_00, 0);
-                                    ioDev1.SetDO(IOKeyCode.OAxis_02, 0);
-                                }
-                                else if (_key == "C")
-                                {
-                                    ioDev1.SetDO(IOKeyCode.OAxis_250, 64);
+                                    ioDev1.SetDO(IOKeyCode.OAxis_240, 2);
+                                    ioDev1.SetDO(_param1, 0x0000);
+                                    ioDev1.SetDO(_param2, 0);
+                                    ioDev1.DOImmediate();
                                 }
 
                                 Debug.WriteLine(
