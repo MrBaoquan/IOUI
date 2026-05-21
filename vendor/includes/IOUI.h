@@ -87,4 +87,30 @@ extern "C"
     * @return 成功返回>0 否则返回 <=0
     */
     IOUI_API int __stdcall RefreshStreamingData(uint8 deviceIndex, BYTE* Data, unsigned int Size);
+
+    /**
+    * 通用插件通道 - 宿主→插件 下行写入
+    * @param deviceIndex : 设备索引
+    * @param channelName : 通道名称 (插件自定义, 如 "netio.event.out", "netio.ws.out")
+    * @param data : 字节缓冲区
+    * @param size : 字节数
+    * @return 成功返回 1 失败返回 0
+    */
+    IOUI_API int __stdcall WritePluginChannel(uint8 deviceIndex, const char* channelName, const BYTE* data, unsigned int size);
+
+    /**
+    * 通用插件通道派发器回调签名
+    * 插件收到上行数据时调用此函数通知宿主
+    */
+    typedef void(__stdcall *PluginChannelDispatcher)(uint8 deviceIndex, const char* channelName, const BYTE* data, unsigned int size, void* userData);
+
+    /**
+    * 注册通用插件通道的上行派发器
+    * @param deviceIndex : 设备索引
+    * @param dispatcher : 宿主提供的派发回调函数指针 (签名: PluginChannelDispatcher)
+    * @param userData : 宿主保留值, 将原样传回 dispatcher
+    * @return 成功返回 1 失败返回 0
+    */
+    IOUI_API int __stdcall SetPluginChannelDispatcher(uint8 deviceIndex, void* dispatcher, void* userData);
+
 };

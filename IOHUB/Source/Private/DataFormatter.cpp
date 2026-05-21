@@ -41,16 +41,18 @@ DataFormat DataFormatter::detectFormat(const std::string& str) {
         return DataFormat::ASCII;
     }
     
-    // 如果以0x开头，肯定是HEX
+    // 显式 0x 前缀 → 一定是HEX
     if (trimmed.size() >= 2 && trimmed.substr(0, 2) == "0x") {
         return DataFormat::HEX;
     }
     
-    // 如果全是16进制字符且长度是偶数，很可能是HEX
-    if (isHexString(trimmed) && trimmed.size() % 2 == 0) {
+    // 原始字符串包含空格分隔（如 "FE 01 AA"）且去空格后全是十六进制字符且长度为偶数 → HEX
+    // 这样 "A1"、"A2"、"CAFE" 等无空格无前缀的字符串不会被误判为HEX
+    if (str.find(' ') != std::string::npos && isHexString(trimmed) && trimmed.size() % 2 == 0) {
         return DataFormat::HEX;
     }
     
+    // 其余默认 ASCII
     return DataFormat::ASCII;
 }
 

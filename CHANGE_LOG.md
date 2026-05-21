@@ -1,4 +1,11 @@
 ## 更新日志
+v2.49.10 (2026.02.07)
+- 优化IOHUB对Ascii码及Hex码的冲突
+- 修复data_format不起作用的bug
+  
+v2.4.9 (2026.01.24)
+- 修复SNAP7输出不同步异常
+  
 v2.4.8 (2025.11.27)
 - 增加COMBOKEYS在Unity程序下的消息竞争机制
 - 增加KEYBOARD在Unity程序下的消息竞争机制

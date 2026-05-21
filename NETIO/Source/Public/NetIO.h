@@ -15,6 +15,7 @@
 #include <unordered_map> // 用于存储事件映射
 #include <list> // 用于存储事件队列
 #include <deque> // 用于存储事件队列
+#include <functional>
 #include <windows.h> // 用于获取进程名
 #include <psapi.h> // 用于 EnumProcessModules 函数
 
@@ -94,6 +95,11 @@ public:
 	bool peekEvent(Event& event); // 尝试获取下一个事件，不改变事件队列
 	bool popEvents(std::vector<Event>& events, const std::string& evtName, size_t maxCount); // 返回最新的 n 个事件集合
 	bool sendEvent(const Event& event, const std::string& target_host, const std::string& target_port); // 更新 sendEvent 方法
+	// 发送任意文本字节 (NetFrame / 业务定义的任意 JSON) 到指定目标
+	bool sendRaw(const std::string& text, const std::string& target_host, const std::string& target_port);
+	// 注册原始入站回调: 每到一包 UDP 就派发一次 (原文本, 不受 Event 解析影响).
+	// 允许 NETIO 插件在 udp 下复用 ws/tcp 的 HandleInboundText 管线.
+	void setRawInboundCallback(std::function<void(const std::string& text, const std::string& from_ip, int from_port)> cb);
 	void sendBroadcast(const Event& event, const std::string& port);
 	void broadcastHeartbeatEvent(const std::string& custom_msg); // 广播自身 IP 和端口信息
 	void checkAndBroadcastHeartbeat(const std::string& custom_msg, int interval_seconds); // 检查并广播
@@ -130,6 +136,8 @@ private:
 	static const std::string BROADCAST_PORT; // 静态常量广播端口
 	static const std::string ACTIVE_REQUEST_PORT; // 监听的活动请求端口
 	static std::string process_name_; // 静态成员变量，进程名称
+
+	std::function<void(const std::string&, const std::string&, int)> raw_inbound_cb_; // 可选原始入站回调
 };
 
 #endif // NETIO_H

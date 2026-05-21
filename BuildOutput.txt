@@ -1,0 +1,44 @@
+鐢熸垚鍚姩鏃堕棿涓?2026/5/9 10:00:36銆?
+
+     1>椤圭洰鈥淥:\DevModules\IODevice\IOUI\IOUI.sln鈥濆湪鑺傜偣 1 涓?NETIO 涓洰鏍?銆?
+     1>ValidateSolutionConfiguration:
+         姝ｅ湪鐢熸垚瑙ｅ喅鏂规閰嶇疆鈥淩elease|x64鈥濄€?
+     1>椤圭洰鈥淥:\DevModules\IODevice\IOUI\IOUI.sln鈥?1)姝ｅ湪鑺傜偣 1 涓婄敓鎴愨€淥:\DevModules\IODevice\IOUI\NETIO\NETIO.vcxproj鈥?2) (榛樿鐩爣)銆?
+     2>C:\Program Files\Microsoft Visual Studio\2022\Professional\MSBuild\Microsoft\VC\v170\Microsoft.CppBuild.targets(538,5): warning MSB8028: 涓棿鐩綍(O:\DevModules\IODevice\IOUI\Binaries\Win64\Release\Temp\)鍖呭惈浠庡彟涓€涓」鐩?ACTTRACK.vcxproj, CCBOX-AH.vcxproj, CCBOX.vcxproj, CCBOX_SD.vcxproj, COMBOKEYS.vcxproj, DAM3000M.vcxproj, DEBUGGER.vcxproj, EM9008.vcxproj, EM9703.vcxproj, ENCODER-BH38.vcxproj, ENCODER-BH38M.vcxproj, ENCODER-BRT38.vcxproj, ENCODER-BRT38M.vcxproj, FXK.vcxproj, IOHUB.vcxproj, IOUI.vcxproj, IOUIDebug.vcxproj, KEYBOARD.vcxproj, KPCI1840.vcxproj, KPCI850.vcxproj, MODBUS.vcxproj, MP-NJLJ.vcxproj, MP-NJQK.vcxproj, NET-BRIDGE.vcxproj, NET-IOFE.vcxproj, PCI1020.vcxproj, PCI2310.vcxproj, PCI2312A.vcxproj, PCI2324.vcxproj, PCI2394.vcxproj, PCI8201.vcxproj, PCI8407.vcxproj, PCI8408.vcxproj, PCI8409.vcxproj, PCI8735.vcxproj, PULSE_1020.vcxproj, RPLIDAR.vcxproj, SERIAL-BRIDGE.vcxproj, SERIAL-CARDREADER.vcxproj, SERIAL-IOFE.vcxproj, SERIAL-TDDZ.vcxproj, SERIALPORT.vcxproj, Simulator.vcxproj, SLDS-D10.vcxproj, SNAP7.vcxproj, SOCKET-IOFE.vcxproj, TUIO.vcxproj, USB5538.vcxproj, USB840.vcxproj, USB840U.vcxproj, YK2006.vcxproj)鍏变韩鐨勬枃浠躲€?  杩欎細瀵艰嚧閿欒鐨勬竻闄ゅ拰閲嶆柊鐢熸垚琛屼负銆?[O:\DevModules\IODevice\IOUI\NETIO\NETIO.vcxproj]
+     2>InitializeBuildStatus:
+         姝ｅ湪鍒涘缓鈥淥:\DevModules\IODevice\IOUI\Binaries\Win64\Release\Temp\NETIO.tlog\unsuccessfulbuild鈥濓紝鍥犱负宸叉寚瀹氣€淎lwaysCreate鈥濄€?
+         姝ｅ湪瀵光€淥:\DevModules\IODevice\IOUI\Binaries\Win64\Release\Temp\NETIO.tlog\unsuccessfulbuild鈥濇墽琛?Touch 浠诲姟銆?
+       VcpkgTripletSelection:
+         Using triplet "x64-windows" from "C:\mrbaoquan\vcpkg\installed\x64-windows\"
+         Using normalized configuration "Release"
+       ClCompile:
+         鎵€鏈夎緭鍑哄潎涓烘渶鏂般€?
+       Link:
+         鎵€鏈夎緭鍑哄潎涓烘渶鏂般€?
+         NETIO.vcxproj -> O:\DevModules\IODevice\IOUI\Binaries\Win64\Release\IOUI-Win64-NETIO.dll
+       PostBuildEvent:
+         call O:\DevModules\IODevice\IOUI\IOUIENV.bat Win64 Release O:\DevModules\IODevice\IOUI\NETIO\
+         :VCEnd
+         宸插鍒?        1 涓枃浠躲€?
+         O:\DevModules\IODevice\IOUI\Config\NETIO\config.ini -> O:\DevModules\IODevice\IOUI\V2.4.1\IOToolkit\binaries\Win64\ExternalLibraries\Config\NETIO\config.ini
+         O:\DevModules\IODevice\IOUI\Config\NETIO\NETIO_Channel瀵规帴鎸囧崡.md -> O:\DevModules\IODevice\IOUI\V2.4.1\IOToolkit\binaries\Win64\ExternalLibraries\Config\NETIO\NETIO_Channel瀵规帴鎸囧崡.md
+         O:\DevModules\IODevice\IOUI\Config\NETIO\NETIO_鍗忚缁熶竴瀹炴柦鏂囨。.md -> O:\DevModules\IODevice\IOUI\V2.4.1\IOToolkit\binaries\Win64\ExternalLibraries\Config\NETIO\NETIO_鍗忚缁熶竴瀹炴柦鏂囨。.md
+         O:\DevModules\IODevice\IOUI\Config\NETIO\NETIO_鏋舵瀯鍙婁娇鐢ㄦ枃妗?md -> O:\DevModules\IODevice\IOUI\V2.4.1\IOToolkit\binaries\Win64\ExternalLibraries\Config\NETIO\NETIO_鏋舵瀯鍙婁娇鐢ㄦ枃妗?md
+         澶嶅埗浜?4 涓枃浠?
+       FinalizeBuildStatus:
+         姝ｅ湪鍒犻櫎鏂囦欢鈥淥:\DevModules\IODevice\IOUI\Binaries\Win64\Release\Temp\NETIO.tlog\unsuccessfulbuild鈥濄€?
+         姝ｅ湪瀵光€淥:\DevModules\IODevice\IOUI\Binaries\Win64\Release\Temp\NETIO.tlog\NETIO.lastbuildstate鈥濇墽琛?Touch 浠诲姟銆?
+     2>宸插畬鎴愮敓鎴愰」鐩€淥:\DevModules\IODevice\IOUI\NETIO\NETIO.vcxproj鈥?榛樿鐩爣)鐨勬搷浣溿€?
+     1>宸插畬鎴愮敓鎴愰」鐩€淥:\DevModules\IODevice\IOUI\IOUI.sln鈥?NETIO 涓洰鏍?鐨勬搷浣溿€?
+
+宸叉垚鍔熺敓鎴愩€?
+
+       鈥淥:\DevModules\IODevice\IOUI\IOUI.sln鈥?NETIO 鐩爣) (1) ->
+       鈥淥:\DevModules\IODevice\IOUI\NETIO\NETIO.vcxproj鈥?榛樿鐩爣) (2) ->
+       (PrepareForBuild 鐩爣) -> 
+         C:\Program Files\Microsoft Visual Studio\2022\Professional\MSBuild\Microsoft\VC\v170\Microsoft.CppBuild.targets(538,5): warning MSB8028: 涓棿鐩綍(O:\DevModules\IODevice\IOUI\Binaries\Win64\Release\Temp\)鍖呭惈浠庡彟涓€涓」鐩?ACTTRACK.vcxproj, CCBOX-AH.vcxproj, CCBOX.vcxproj, CCBOX_SD.vcxproj, COMBOKEYS.vcxproj, DAM3000M.vcxproj, DEBUGGER.vcxproj, EM9008.vcxproj, EM9703.vcxproj, ENCODER-BH38.vcxproj, ENCODER-BH38M.vcxproj, ENCODER-BRT38.vcxproj, ENCODER-BRT38M.vcxproj, FXK.vcxproj, IOHUB.vcxproj, IOUI.vcxproj, IOUIDebug.vcxproj, KEYBOARD.vcxproj, KPCI1840.vcxproj, KPCI850.vcxproj, MODBUS.vcxproj, MP-NJLJ.vcxproj, MP-NJQK.vcxproj, NET-BRIDGE.vcxproj, NET-IOFE.vcxproj, PCI1020.vcxproj, PCI2310.vcxproj, PCI2312A.vcxproj, PCI2324.vcxproj, PCI2394.vcxproj, PCI8201.vcxproj, PCI8407.vcxproj, PCI8408.vcxproj, PCI8409.vcxproj, PCI8735.vcxproj, PULSE_1020.vcxproj, RPLIDAR.vcxproj, SERIAL-BRIDGE.vcxproj, SERIAL-CARDREADER.vcxproj, SERIAL-IOFE.vcxproj, SERIAL-TDDZ.vcxproj, SERIALPORT.vcxproj, Simulator.vcxproj, SLDS-D10.vcxproj, SNAP7.vcxproj, SOCKET-IOFE.vcxproj, TUIO.vcxproj, USB5538.vcxproj, USB840.vcxproj, USB840U.vcxproj, YK2006.vcxproj)鍏变韩鐨勬枃浠躲€?  杩欎細瀵艰嚧閿欒鐨勬竻闄ゅ拰閲嶆柊鐢熸垚琛屼负銆?[O:\DevModules\IODevice\IOUI\NETIO\NETIO.vcxproj]
+
+    1 涓鍛?
+    0 涓敊璇?
+
+宸茬敤鏃堕棿 00:00:00.67

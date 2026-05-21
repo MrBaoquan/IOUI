@@ -131,8 +131,8 @@ IOUI_API int __stdcall OpenDevice(uint8_t deviceIndex) {
         // 设置输出保持配置（支持设备级别覆盖）
         device->setOutputHold(g_configLoader->loadOutputHold(deviceIndex));
         
-        // 加载通道映射
-        DataFormat defaultFormat = DataFormat::AUTO;
+        // 加载通道映射（从配置中读取 data_format，优先级最高）
+        DataFormat defaultFormat = g_configLoader->loadDataFormat();
         if (!g_configLoader->loadChannelMapping(device->getMapping(), defaultFormat)) {
             // No channel mapping loaded
         }

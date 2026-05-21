@@ -74,6 +74,9 @@ struct S7Args {
     int doStart;
     int doBytes;           // 位模式：连续字节数；其他模式：忽略
     DOOutputMode doMode;   // 输出模式
+    std::string doByteOrder; // 字节序: AB(大端), BA(小端)
+    bool doForceInit;      // 首次启动时是否强制写入所有通道
+    int maxWriteQueueSize; // 写队列最大长度（防止队列无限增长）
     
     // AI通道映射
     std::map<int, ChannelConfig> channelConfigs;
@@ -82,15 +85,39 @@ struct S7Args {
                pollIntervalMs(100), commandIntervalMs(10), maxConsecutiveFailures(3),
                diArea("PE"), diDbNumber(0), diStart(0), diBytes(8),
                doArea("DB"), doDbNumber(1), doStart(10), doBytes(8),
-               doMode(DOOutputMode::BitMode) {}
+               doMode(DOOutputMode::BitMode), doByteOrder("AB"), doForceInit(true),
+               maxWriteQueueSize(100) {}
 };
 
 // 写任务结构
 struct WriteTask {
     std::string area;   // PE/PA/MK/DB
     int dbNumber;       // DB块号
-    int address;        // 起始地址
+    int address;        // 起始地址（字节偏移）
     std::vector<BYTE> data;  // 数据
+    
+    // 位写入模式支持
+    bool isBitWrite;    // 是否位写入模式
+    int bitOffset;      // 位偏移 (0-7)
+    int bitValue;       // 位值 (0/1)
+    
+    // 任务标识（用于去重/合并）
+    std::string taskKey;  // 任务唯一标识： area:dbNumber:address[:bitOffset]
+    
+    // 重试计数
+    int retryCount;     // 已重试次数
+    
+    WriteTask() : dbNumber(0), address(0), isBitWrite(false), bitOffset(0), bitValue(0), retryCount(0) {}
+    
+    // 生成任务唯一标识
+    void generateKey() {
+        std::ostringstream oss;
+        oss << area << ":" << dbNumber << ":" << address;
+        if (isBitWrite) {
+            oss << ":" << bitOffset;
+        }
+        taskKey = oss.str();
+    }
 };
 
 // Connection state enumeration
@@ -115,8 +142,8 @@ std::map<uint8, bool> g_firstDOWrite;  // 首次写入标志
 std::map<uint8, std::thread> g_threads;
 std::map<uint8, std::atomic<bool>> g_stopFlags;
 
-// 写队列
-std::map<uint8, std::queue<WriteTask>> g_writeQueues;
+// 写队列（使用map实现去重，相同地址的任务只保留最新值）
+std::map<uint8, std::map<std::string, WriteTask>> g_writeQueues;
 std::map<uint8, std::mutex> g_queueMutexes;
 std::map<uint8, std::condition_variable> g_writeQueueConditions;
 
@@ -575,10 +602,10 @@ void pollingThread(uint8 deviceIndex) {
             if (g_connectionStates[deviceIndex] == ConnectionState::Disconnected) {
                 {
                     std::lock_guard<std::mutex> lock(g_queueMutexes[deviceIndex]);
-                    while (!g_writeQueues[deviceIndex].empty()) {
-                        g_writeQueues[deviceIndex].pop();
-                    }
+                    g_writeQueues[deviceIndex].clear();  // 清空map队列
                 }
+                // 重置首次写入标志，确保重连后强制发送所有状态
+                g_firstDOWrite[deviceIndex] = true;
                 std::this_thread::sleep_for(std::chrono::milliseconds(1000));
                 continue;
             }
@@ -591,13 +618,16 @@ void pollingThread(uint8 deviceIndex) {
             if (g_stopFlags[deviceIndex].load()) break;
             
             auto& writeQueue = g_writeQueues[deviceIndex];
+            
             if (writeQueue.empty()) continue;
             
+            // 从map中提取所有任务（map已自动去重，相同地址只保留最新值）
             std::vector<WriteTask> tasks;
-            while (!writeQueue.empty()) {
-                tasks.push_back(writeQueue.front());
-                writeQueue.pop();
+            tasks.reserve(writeQueue.size());
+            for (const auto& kv : writeQueue) {
+                tasks.push_back(kv.second);
             }
+            writeQueue.clear();
             lock.unlock();
             
             auto it = g_clientMap.find(deviceIndex);
@@ -608,17 +638,45 @@ void pollingThread(uint8 deviceIndex) {
                 if (g_connectionStates[deviceIndex] == ConnectionState::Disconnected) break;
                 
                 byte area = parseAreaType(task.area);
-                int result = client->WriteArea(area, task.dbNumber, task.address, 
+                int result = -1;
+                
+                if (task.isBitWrite) {
+                    // 位写入模式：使用S7WLBit类型直接写入单个位
+                    // SNAP7 位地址计算: byte_address * 8 + bit_offset
+                    int bitAddress = task.address * 8 + task.bitOffset;
+                    BYTE bitData = static_cast<BYTE>(task.bitValue & 0x01);
+                    result = client->WriteArea(area, task.dbNumber, bitAddress, 1, S7WLBit, &bitData);
+                } else {
+                    // 字节写入模式
+                    result = client->WriteArea(area, task.dbNumber, task.address, 
                                                task.data.size(), S7WLByte, 
                                                const_cast<BYTE*>(task.data.data()));
+                }
                 
-                if (args.maxConsecutiveFailures > 0) {
-                    if (result != 0) {
+                if (result != 0) {
+                    // 写入失败：检查重试次数
+                    if (task.retryCount < MAX_WRITE_RETRIES) {
+                        // 重新入队重试（增加重试计数）
+                        WriteTask retryTask = task;
+                        retryTask.retryCount++;
+                        std::lock_guard<std::mutex> lock(g_queueMutexes[deviceIndex]);
+                        // 只有当队列中没有更新的任务时才重试
+                        if (g_writeQueues[deviceIndex].find(task.taskKey) == g_writeQueues[deviceIndex].end()) {
+                            g_writeQueues[deviceIndex][task.taskKey] = retryTask;
+                        }
+                    }
+                    
+                    if (args.maxConsecutiveFailures > 0) {
                         g_consecutiveFailures[deviceIndex]++;
                         if (g_consecutiveFailures[deviceIndex] >= args.maxConsecutiveFailures) {
                             g_connectionStates[deviceIndex] = ConnectionState::Disconnected;
+                            // 断线时重置首次写入标志，确保重连后强制同步
+                            g_firstDOWrite[deviceIndex] = true;
                         }
-                    } else {
+                    }
+                } else {
+                    // 写入成功：重置失败计数
+                    if (args.maxConsecutiveFailures > 0) {
                         g_consecutiveFailures[deviceIndex] = 0;
                     }
                 }
@@ -731,6 +789,28 @@ IOUI_API int __stdcall OpenDevice(uint8 deviceIndex) {
         args.doMode = DOOutputMode::BitMode;  // Default: bit mode
     }
     
+    // 解析DO字节序配置
+    if (mergedConfig.count("do_byte_order")) {
+        std::string orderStr = mergedConfig["do_byte_order"];
+        std::transform(orderStr.begin(), orderStr.end(), orderStr.begin(), ::toupper);
+        args.doByteOrder = (orderStr == "BA") ? "BA" : "AB";
+    } else {
+        args.doByteOrder = "AB";  // Default: big-endian
+    }
+    
+    // 解析首次强制写入配置
+    if (mergedConfig.count("do_force_init")) {
+        std::string forceStr = mergedConfig["do_force_init"];
+        std::transform(forceStr.begin(), forceStr.end(), forceStr.begin(), ::tolower);
+        args.doForceInit = (forceStr == "true" || forceStr == "1" || forceStr == "yes");
+    } else {
+        args.doForceInit = true;  // Default: force init on first write
+    }
+    
+    // 解析写队列最大长度
+    args.maxWriteQueueSize = mergedConfig.count("max_write_queue_size") 
+        ? std::stoi(mergedConfig["max_write_queue_size"]) : 100;
+    
     // 解析AI通道配置
     args.channelConfigs.clear();
     if (mergedConfig.count("ai_channel")) {
@@ -788,9 +868,7 @@ IOUI_API int __stdcall CloseDevice(uint8 deviceIndex) {
     // 2. 清空写队列（避免线程继续处理任务）
     if (g_writeQueues.count(deviceIndex) && g_queueMutexes.count(deviceIndex)) {
         std::lock_guard<std::mutex> lock(g_queueMutexes[deviceIndex]);
-        while (!g_writeQueues[deviceIndex].empty()) {
-            g_writeQueues[deviceIndex].pop();
-        }
+        g_writeQueues[deviceIndex].clear();
     }
     
     // 3. 通知写线程退出（必须在清空队列后）
@@ -841,11 +919,18 @@ IOUI_API int __stdcall SetDeviceDO(uint8 deviceIndex, short* InDOStatus) {
     // 检测变化的通道（排除特殊功能通道 240-255）
     std::vector<int> changedChannels;
     for (int i = 0; i < funcChannel && i < devInfo.OutputCount; i++) {
-        // BitMode: 首次写入强制写入所有通道（整块写入，必须初始化）
-        // 其他模式: 只写入变化的通道（惰性写入，避免启动时大量无效操作）
+        // 检测值变化
         bool shouldWrite = (InDOStatus[i] != lastStatus[i]);
-        if (args.doMode == DOOutputMode::BitMode && isFirstWrite) {
-            shouldWrite = true;  // 位模式首次强制写入
+        
+        // 首次写入逻辑：
+        // - BitMode: 始终强制写入（整块写入，必须初始化完整状态）
+        // - 其他模式: 根据 doForceInit 配置决定
+        if (isFirstWrite) {
+            if (args.doMode == DOOutputMode::BitMode) {
+                shouldWrite = true;  // BitMode始终强制首次写入
+            } else if (args.doForceInit) {
+                shouldWrite = true;  // 其他模式根据配置
+            }
         }
         
         if (shouldWrite) {
@@ -879,10 +964,11 @@ IOUI_API int __stdcall SetDeviceDO(uint8 deviceIndex, short* InDOStatus) {
                 task.dbNumber = (args.doArea == "DB") ? args.doDbNumber : 0;
                 task.address = args.doStart;
                 task.data = tempBuffer;
+                task.generateKey();
                 
                 {
                     std::lock_guard<std::mutex> lock(g_queueMutexes[deviceIndex]);
-                    g_writeQueues[deviceIndex].push(task);
+                    g_writeQueues[deviceIndex][task.taskKey] = task;
                 }
                 hasDirtyValue = true;
                 break;
@@ -898,9 +984,10 @@ IOUI_API int __stdcall SetDeviceDO(uint8 deviceIndex, short* InDOStatus) {
                     task.dbNumber = (args.doArea == "DB") ? args.doDbNumber : 0;
                     task.address = args.doStart + ch;
                     task.data = {value};
+                    task.generateKey();
                     
                     std::lock_guard<std::mutex> lock(g_queueMutexes[deviceIndex]);
-                    g_writeQueues[deviceIndex].push(task);
+                    g_writeQueues[deviceIndex][task.taskKey] = task;
                 }
                 hasDirtyValue = true;
                 break;
@@ -908,20 +995,33 @@ IOUI_API int __stdcall SetDeviceDO(uint8 deviceIndex, short* InDOStatus) {
             
             case DOOutputMode::WordMode: {
                 // 字模式：每个通道索引即字地址（2字节）
+                // 地址偏移 = ch * 2（每个Word占2字节）
                 for (int ch : changedChannels) {
                     uint16_t value = static_cast<uint16_t>(InDOStatus[ch] & 0xFFFF);
                     
                     WriteTask task;
                     task.area = args.doArea;
                     task.dbNumber = (args.doArea == "DB") ? args.doDbNumber : 0;
-                    task.address = args.doStart + ch;
-                    task.data = {
-                        static_cast<BYTE>((value >> 8) & 0xFF),  // 高字节
-                        static_cast<BYTE>(value & 0xFF)          // 低字节
-                    };
+                    task.address = args.doStart + ch * 2;  // 每个Word占2字节
+                    
+                    // 根据字节序配置生成数据
+                    if (args.doByteOrder == "BA") {
+                        // 小端序 (BA): 低字节在前
+                        task.data = {
+                            static_cast<BYTE>(value & 0xFF),         // 低字节
+                            static_cast<BYTE>((value >> 8) & 0xFF)   // 高字节
+                        };
+                    } else {
+                        // 大端序 (AB，默认): 高字节在前
+                        task.data = {
+                            static_cast<BYTE>((value >> 8) & 0xFF),  // 高字节
+                            static_cast<BYTE>(value & 0xFF)          // 低字节
+                        };
+                    }
+                    task.generateKey();
                     
                     std::lock_guard<std::mutex> lock(g_queueMutexes[deviceIndex]);
-                    g_writeQueues[deviceIndex].push(task);
+                    g_writeQueues[deviceIndex][task.taskKey] = task;
                 }
                 hasDirtyValue = true;
                 break;
@@ -939,6 +1039,9 @@ IOUI_API int __stdcall SetDeviceDO(uint8 deviceIndex, short* InDOStatus) {
                     int ch0 = dwordAddr * 2;
                     int ch1 = dwordAddr * 2 + 1;
                     
+                    // 越界检查
+                    if (ch1 >= devInfo.OutputCount) continue;
+                    
                     // 组合2个short为1个DWord（高16位 << 16 | 低16位）
                     uint32_t value = (static_cast<uint32_t>(InDOStatus[ch0] & 0xFFFF) << 16) |
                                      (static_cast<uint32_t>(InDOStatus[ch1] & 0xFFFF));
@@ -946,16 +1049,31 @@ IOUI_API int __stdcall SetDeviceDO(uint8 deviceIndex, short* InDOStatus) {
                     WriteTask task;
                     task.area = args.doArea;
                     task.dbNumber = (args.doArea == "DB") ? args.doDbNumber : 0;
-                    task.address = args.doStart + dwordAddr;
-                    task.data = {
-                        static_cast<BYTE>((value >> 24) & 0xFF),  // 字节0
-                        static_cast<BYTE>((value >> 16) & 0xFF),  // 字节1
-                        static_cast<BYTE>((value >> 8) & 0xFF),   // 字节2
-                        static_cast<BYTE>(value & 0xFF)           // 字节3
-                    };
+                    // 每个DWord占4字节，所以地址偏移 = dwordAddr * 4
+                    task.address = args.doStart + dwordAddr * 4;
+                    
+                    // 根据字节序配置生成数据
+                    if (args.doByteOrder == "BA") {
+                        // 小端序 (BA): 低字节在前
+                        task.data = {
+                            static_cast<BYTE>(value & 0xFF),           // 字节0 (最低)
+                            static_cast<BYTE>((value >> 8) & 0xFF),    // 字节1
+                            static_cast<BYTE>((value >> 16) & 0xFF),   // 字节2
+                            static_cast<BYTE>((value >> 24) & 0xFF)    // 字节3 (最高)
+                        };
+                    } else {
+                        // 大端序 (AB，默认): 高字节在前
+                        task.data = {
+                            static_cast<BYTE>((value >> 24) & 0xFF),  // 字节0 (最高)
+                            static_cast<BYTE>((value >> 16) & 0xFF),  // 字节1
+                            static_cast<BYTE>((value >> 8) & 0xFF),   // 字节2
+                            static_cast<BYTE>(value & 0xFF)           // 字节3 (最低)
+                        };
+                    }
+                    task.generateKey();
                     
                     std::lock_guard<std::mutex> lock(g_queueMutexes[deviceIndex]);
-                    g_writeQueues[deviceIndex].push(task);
+                    g_writeQueues[deviceIndex][task.taskKey] = task;
                 }
                 hasDirtyValue = true;
                 break;
@@ -964,6 +1082,7 @@ IOUI_API int __stdcall SetDeviceDO(uint8 deviceIndex, short* InDOStatus) {
     }
     
     // ========== 2. 特殊功能通道（240-249）==========
+    // 只有当区域码 > 0 且与上次不同时才执行（避免每帧重复发送）
     // 通道240: 区域码
     //   1 = DB区    - 通道241=DB号, 242=地址, 243=功能码, 244+=数据
     //   2 = PA区    - 通道241=地址, 242=功能码, 243+=数据
@@ -974,151 +1093,120 @@ IOUI_API int __stdcall SetDeviceDO(uint8 deviceIndex, short* InDOStatus) {
     //   1 = 写字节 (Byte)   - 1字节数据
     //   2 = 写字 (Word)     - 2字节数据（大端序）
     //   3 = 写双字 (DWord)  - 4字节数据（大端序）
-    //   4 = 写位 (Bit)      - 位地址(0-7) + 位值(0/1)，使用lastStatus重构字节
+    //   4 = 写位 (Bit)      - 位地址(0-7) + 位值(0/1)
     auto _areaCode = InDOStatus[funcChannel];
     
-    if (_areaCode == 1) {
-        // DB区操作
-        int dbNumber = InDOStatus[funcChannel + 1];
-        int address = InDOStatus[funcChannel + 2];
-        int funcCode = InDOStatus[funcChannel + 3];
+    // 区域码 > 0 时执行（GetDeviceDO 已对特殊通道置零，无需额外变化检测）
+    if (_areaCode > 0) {
         
-        WriteTask task;
-        task.area = "DB";
-        task.dbNumber = dbNumber;
-        task.address = address;
-        
-        if (funcCode == 1) {
-            // 写字节
-            BYTE value = static_cast<BYTE>(InDOStatus[funcChannel + 4] & 0xFF);
-            task.data = {value};
-        }
-        else if (funcCode == 2) {
-            // 写字
-            uint16_t value = static_cast<uint16_t>(InDOStatus[funcChannel + 4] & 0xFFFF);
-            task.data = {
-                static_cast<BYTE>((value >> 8) & 0xFF),
-                static_cast<BYTE>(value & 0xFF)
-            };
-        }
-        else if (funcCode == 3) {
-            // 写双字
-            uint32_t value = (static_cast<uint32_t>(InDOStatus[funcChannel + 4] & 0xFFFF) << 16) |
-                             (static_cast<uint32_t>(InDOStatus[funcChannel + 5] & 0xFFFF));
-            task.data = {
-                static_cast<BYTE>((value >> 24) & 0xFF),
-                static_cast<BYTE>((value >> 16) & 0xFF),
-                static_cast<BYTE>((value >> 8) & 0xFF),
-                static_cast<BYTE>(value & 0xFF)
-            };
-        }
-        else if (funcCode == 4) {
-            // 写位 (使用lastStatus重构字节，避免读-改-写操作)
-            int bitOffset = InDOStatus[funcChannel + 4] & 0x07;  // 位偏移 (0-7)
-            int bitValue = InDOStatus[funcChannel + 5] & 0x01;   // 位值 (0/1)
+        if (_areaCode == 1) {
+            // DB区操作
+            int dbNumber = InDOStatus[funcChannel + 1];
+            int address = InDOStatus[funcChannel + 2];
+            int funcCode = InDOStatus[funcChannel + 3];
             
-            // 从lastStatus重构目标字节的当前状态
-            BYTE currentByte = 0;
-            int byteChannelStart = address * 8;  // 目标字节对应的通道起始位置
-            for (int bit = 0; bit < 8; bit++) {
-                int channelIndex = byteChannelStart + bit;
-                if (channelIndex < funcChannel && lastStatus[channelIndex] > 0) {
-                    currentByte |= (1 << bit);
-                }
+            WriteTask task;
+            task.area = "DB";
+            task.dbNumber = dbNumber;
+            task.address = address;
+            
+            if (funcCode == 1) {
+                // 写字节
+                BYTE value = static_cast<BYTE>(InDOStatus[funcChannel + 4] & 0xFF);
+                task.data = {value};
+            }
+            else if (funcCode == 2) {
+                // 写字
+                uint16_t value = static_cast<uint16_t>(InDOStatus[funcChannel + 4] & 0xFFFF);
+                task.data = {
+                    static_cast<BYTE>((value >> 8) & 0xFF),
+                    static_cast<BYTE>(value & 0xFF)
+                };
+            }
+            else if (funcCode == 3) {
+                // 写双字
+                uint32_t value = (static_cast<uint32_t>(InDOStatus[funcChannel + 4] & 0xFFFF) << 16) |
+                                 (static_cast<uint32_t>(InDOStatus[funcChannel + 5] & 0xFFFF));
+                task.data = {
+                    static_cast<BYTE>((value >> 24) & 0xFF),
+                    static_cast<BYTE>((value >> 16) & 0xFF),
+                    static_cast<BYTE>((value >> 8) & 0xFF),
+                    static_cast<BYTE>(value & 0xFF)
+                };
+            }
+            else if (funcCode == 4) {
+                // 写位: 使用SNAP7原生S7WLBit写入
+                int bitOffset = InDOStatus[funcChannel + 4] & 0x07;
+                int bitValue = InDOStatus[funcChannel + 5] & 0x01;
+                task.isBitWrite = true;
+                task.bitOffset = bitOffset;
+                task.bitValue = bitValue;
+            }
+            else {
+                return 1; // 未知功能码
             }
             
-            // 修改指定位
-            if (bitValue) {
-                currentByte |= (1 << bitOffset);
-            } else {
-                currentByte &= ~(1 << bitOffset);
+            task.generateKey();
+            {
+                std::lock_guard<std::mutex> lock(g_queueMutexes[deviceIndex]);
+                g_writeQueues[deviceIndex][task.taskKey] = task;
+            }
+            hasDirtyValue = true;
+        }
+        else if (_areaCode >= 2 && _areaCode <= 4) {
+            // PA/PE/MK区操作
+            int address = InDOStatus[funcChannel + 1];
+            int funcCode = InDOStatus[funcChannel + 2];
+            
+            WriteTask task;
+            task.dbNumber = 0;
+            task.address = address;
+            
+            switch (_areaCode) {
+                case 2: task.area = "PA"; break;
+                case 3: task.area = "PE"; break;
+                case 4: task.area = "MK"; break;
             }
             
-            task.data = {currentByte};
-        }
-        else {
-            return 1; // 未知功能码
-        }
-        
-        {
-            std::lock_guard<std::mutex> lock(g_queueMutexes[deviceIndex]);
-            g_writeQueues[deviceIndex].push(task);
-        }
-        hasDirtyValue = true;
-    }
-    else if (_areaCode >= 2 && _areaCode <= 4) {
-        // PA/PE/MK区操作
-        int address = InDOStatus[funcChannel + 1];
-        int funcCode = InDOStatus[funcChannel + 2];
-        
-        WriteTask task;
-        task.dbNumber = 0;
-        task.address = address;
-        
-        // 设置区域
-        switch (_areaCode) {
-            case 2: task.area = "PA"; break;
-            case 3: task.area = "PE"; break;
-            case 4: task.area = "MK"; break;
-        }
-        
-        if (funcCode == 1) {
-            // 写字节
-            BYTE value = static_cast<BYTE>(InDOStatus[funcChannel + 3] & 0xFF);
-            task.data = {value};
-        }
-        else if (funcCode == 2) {
-            // 写字
-            uint16_t value = static_cast<uint16_t>(InDOStatus[funcChannel + 3] & 0xFFFF);
-            task.data = {
-                static_cast<BYTE>((value >> 8) & 0xFF),
-                static_cast<BYTE>(value & 0xFF)
-            };
-        }
-        else if (funcCode == 3) {
-            // 写双字
-            uint32_t value = (static_cast<uint32_t>(InDOStatus[funcChannel + 3] & 0xFFFF) << 16) |
-                             (static_cast<uint32_t>(InDOStatus[funcChannel + 4] & 0xFFFF));
-            task.data = {
-                static_cast<BYTE>((value >> 24) & 0xFF),
-                static_cast<BYTE>((value >> 16) & 0xFF),
-                static_cast<BYTE>((value >> 8) & 0xFF),
-                static_cast<BYTE>(value & 0xFF)
-            };
-        }
-        else if (funcCode == 4) {
-            // 写位 (使用lastStatus重构字节，避免读-改-写操作)
-            int bitOffset = InDOStatus[funcChannel + 3] & 0x07;  // 位偏移 (0-7)
-            int bitValue = InDOStatus[funcChannel + 4] & 0x01;   // 位值 (0/1)
-            
-            // 从lastStatus重构目标字节的当前状态
-            BYTE currentByte = 0;
-            int byteChannelStart = address * 8;  // 目标字节对应的通道起始位置
-            for (int bit = 0; bit < 8; bit++) {
-                int channelIndex = byteChannelStart + bit;
-                if (channelIndex < funcChannel && lastStatus[channelIndex] > 0) {
-                    currentByte |= (1 << bit);
-                }
+            if (funcCode == 1) {
+                BYTE value = static_cast<BYTE>(InDOStatus[funcChannel + 3] & 0xFF);
+                task.data = {value};
+            }
+            else if (funcCode == 2) {
+                uint16_t value = static_cast<uint16_t>(InDOStatus[funcChannel + 3] & 0xFFFF);
+                task.data = {
+                    static_cast<BYTE>((value >> 8) & 0xFF),
+                    static_cast<BYTE>(value & 0xFF)
+                };
+            }
+            else if (funcCode == 3) {
+                uint32_t value = (static_cast<uint32_t>(InDOStatus[funcChannel + 3] & 0xFFFF) << 16) |
+                                 (static_cast<uint32_t>(InDOStatus[funcChannel + 4] & 0xFFFF));
+                task.data = {
+                    static_cast<BYTE>((value >> 24) & 0xFF),
+                    static_cast<BYTE>((value >> 16) & 0xFF),
+                    static_cast<BYTE>((value >> 8) & 0xFF),
+                    static_cast<BYTE>(value & 0xFF)
+                };
+            }
+            else if (funcCode == 4) {
+                int bitOffset = InDOStatus[funcChannel + 3] & 0x07;
+                int bitValue = InDOStatus[funcChannel + 4] & 0x01;
+                task.isBitWrite = true;
+                task.bitOffset = bitOffset;
+                task.bitValue = bitValue;
+            }
+            else {
+                return 1; // 未知功能码
             }
             
-            // 修改指定位
-            if (bitValue) {
-                currentByte |= (1 << bitOffset);
-            } else {
-                currentByte &= ~(1 << bitOffset);
+            task.generateKey();
+            {
+                std::lock_guard<std::mutex> lock(g_queueMutexes[deviceIndex]);
+                g_writeQueues[deviceIndex][task.taskKey] = task;
             }
-            
-            task.data = {currentByte};
+            hasDirtyValue = true;
         }
-        else {
-            return 1; // 未知功能码
-        }
-        
-        {
-            std::lock_guard<std::mutex> lock(g_queueMutexes[deviceIndex]);
-            g_writeQueues[deviceIndex].push(task);
-        }
-        hasDirtyValue = true;
     }
     
     // 通知写线程

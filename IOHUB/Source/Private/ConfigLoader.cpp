@@ -31,6 +31,20 @@ void ConfigLoader::reload() {
         std::transform(value.begin(), value.end(), value.begin(), ::tolower);
         outputHold_ = (value == "true" || value == "1");
     }
+    
+    // 加载全局 data_format 配置
+    dataFormat_ = DataFormat::AUTO; // 默认自动检测
+    if (ini_.has("default") && ini_["default"].has("data_format")) {
+        std::string value = ini_["default"]["data_format"];
+        std::transform(value.begin(), value.end(), value.begin(), ::tolower);
+        if (value == "ascii") {
+            dataFormat_ = DataFormat::ASCII;
+        } else if (value == "hex") {
+            dataFormat_ = DataFormat::HEX;
+        } else {
+            dataFormat_ = DataFormat::AUTO;
+        }
+    }
 }
 
 std::map<std::string, std::string> ConfigLoader::getMergedConfig(uint8_t deviceIndex) {
@@ -121,11 +135,18 @@ bool ConfigLoader::loadChannelMapping(ChannelMapping& mapping, DataFormat& defau
         for (const auto& kv : ini_["InputMapping"]) {
             try {
                 uint8_t channel = static_cast<uint8_t>(std::stoi(kv.first));
+                // 解析数据：defaultFormat 为最高优先级
+                // - 非AUTO时直接使用指定格式（来自 data_format 配置）
+                // - AUTO时使用改进后的自动检测
                 auto data = DataFormatter::parseFromConfig(kv.second, defaultFormat);
-                auto format = DataFormatter::detectFormat(kv.second);
-                auto displayStr = DataFormatter::toDisplayString(data, format);
                 
-                MappingItem item(format, data, displayStr);
+                // 确定实际使用的格式（用于显示）
+                DataFormat actualFormat = (defaultFormat != DataFormat::AUTO) 
+                    ? defaultFormat 
+                    : DataFormatter::detectFormat(kv.second);
+                auto displayStr = DataFormatter::toDisplayString(data, actualFormat);
+                
+                MappingItem item(actualFormat, data, displayStr);
                 mapping.addInputMapping(channel, item);
                 hasMapping = true;
             } catch (const std::exception& e) {
@@ -139,11 +160,16 @@ bool ConfigLoader::loadChannelMapping(ChannelMapping& mapping, DataFormat& defau
         for (const auto& kv : ini_["OutputMapping"]) {
             try {
                 uint8_t channel = static_cast<uint8_t>(std::stoi(kv.first));
+                // 解析数据：defaultFormat 为最高优先级
                 auto data = DataFormatter::parseFromConfig(kv.second, defaultFormat);
-                auto format = DataFormatter::detectFormat(kv.second);
-                auto displayStr = DataFormatter::toDisplayString(data, format);
                 
-                MappingItem item(format, data, displayStr);
+                // 确定实际使用的格式（用于显示）
+                DataFormat actualFormat = (defaultFormat != DataFormat::AUTO) 
+                    ? defaultFormat 
+                    : DataFormatter::detectFormat(kv.second);
+                auto displayStr = DataFormatter::toDisplayString(data, actualFormat);
+                
+                MappingItem item(actualFormat, data, displayStr);
                 mapping.addOutputMapping(channel, item);
                 hasMapping = true;
             } catch (const std::exception& e) {

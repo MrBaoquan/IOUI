@@ -34,6 +34,9 @@ public:
     int getInputHoldMs() const { return inputHoldMs_; }
     bool getOutputHold() const { return outputHold_; }
     
+    // 加载全局 data_format 配置
+    DataFormat loadDataFormat() const { return dataFormat_; }
+    
     // 刷新配置文件
     void reload();
 
@@ -43,6 +46,7 @@ private:
     std::string configPath_;
     int inputHoldMs_{1000};  // 默认1秒（0=永久保持）
     bool outputHold_{false}; // 默认不保持输出状态（读取后重置）
+    DataFormat dataFormat_{DataFormat::AUTO}; // 全局数据格式（auto/ascii/hex）
 
     std::map<std::string, std::string> getMergedConfig(uint8_t deviceIndex);
 };

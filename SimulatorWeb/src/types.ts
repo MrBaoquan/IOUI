@@ -1,0 +1,54 @@
+export type IoKind = 'do' | 'di' | 'ad';
+
+export interface SimulatorIoSnapshot {
+  counts: Record<IoKind, number>;
+  do: number[];
+  di: number[];
+  ad: number[];
+}
+
+export interface SimulatorSnapshot {
+  plugin_name: string;
+  preset: string;
+  io: SimulatorIoSnapshot;
+  door: {
+    position_percent: number;
+    angle: number;
+    opened: boolean;
+    closed: boolean;
+    opening: boolean;
+    closing: boolean;
+  };
+  lap_bar?: {
+    position_percent: number;
+    locked: boolean;
+    down_done: boolean;
+    up_done: boolean;
+    moving: boolean;
+  };
+  carrier?: {
+    position_percent: number;
+    at_presentation: boolean;
+    at_parked: boolean;
+    moving_to_presentation: boolean;
+    moving_to_parked: boolean;
+    holding: boolean;
+  };
+  effects: Record<string, number>;
+  ui: Record<string, unknown>;
+}
+
+export interface SimulatorInstance {
+  device_index: number;
+  snapshot?: SimulatorSnapshot;
+}
+
+export interface InstancesResponse {
+  instances: SimulatorInstance[];
+}
+
+export interface SocketMessage {
+  type: string;
+  device_index: number;
+  payload: unknown;
+}

@@ -17,7 +17,7 @@
 
   <ItemGroup>
     <Reference Include="IODevice_CSharp_Wrapper">
-      <HintPath>..\Binaries\Win64\Debug\IODevice_CSharp_Wrapper.dll</HintPath>
+      <HintPath>..\..\IODevice\Binaries\Win64\Debug\IODevice_CSharp_Wrapper.dll</HintPath>
     </Reference>
   </ItemGroup>
 

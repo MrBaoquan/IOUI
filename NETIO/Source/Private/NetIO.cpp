@@ -218,6 +218,22 @@ bool NetIO::sendEvent(const Event& event, const std::string& target_host, const 
 	}
 }
 
+// 发送任意字节 (原文)
+bool NetIO::sendRaw(const std::string& text, const std::string& target_host, const std::string& target_port) {
+	try {
+		boost::asio::ip::udp::endpoint target_endpoint(boost::asio::ip::address::from_string(target_host), std::stoi(target_port));
+		socket_.send_to(boost::asio::buffer(text), target_endpoint);
+		return true;
+	}
+	catch (...) {
+		return false;
+	}
+}
+
+void NetIO::setRawInboundCallback(std::function<void(const std::string&, const std::string&, int)> cb) {
+	raw_inbound_cb_ = std::move(cb);
+}
+
 // 发送广播事件
 void NetIO::sendBroadcast(const Event& event, const std::string& port) {
 	nlohmann::json json = event.toJson();
@@ -355,11 +371,26 @@ void NetIO::receiveMessages() {
 void NetIO::handleMessage(const std::vector<BYTE>& message, const boost::asio::ip::udp::endpoint& sender_endpoint) {
 	Event responseEvent;
 
-	try {
-		std::string jsonString(message.begin(), message.end());
+	// 先触发原始回调 (若注册) — 允许宿主按 NetFrame 解析, 不受 Event 框架约束.
+	// 内部控制事件 (response / Heartbeat / HeartbeatAck / error) 不上抛.
+	std::string jsonString(message.begin(), message.end());
 
+	try {
 		auto json = nlohmann::json::parse(jsonString);
 		Event event = Event::fromJson(json);
+
+		if (raw_inbound_cb_
+			&& event.evt != "response"
+			&& event.evt != "Heartbeat"
+			&& event.evt != "HeartbeatAck"
+			&& event.evt != "error") {
+			try {
+				raw_inbound_cb_(jsonString,
+					sender_endpoint.address().to_string(),
+					(int)sender_endpoint.port());
+			}
+			catch (...) {}
+		}
 
 		if (event.evt == "error") {
 			sendEvent(event, sender_endpoint.address().to_string(), std::to_string(sender_endpoint.port()));
@@ -388,6 +419,10 @@ void NetIO::handleMessage(const std::vector<BYTE>& message, const boost::asio::i
 		}
 	}
 	catch (const nlohmann::json::parse_error& e) {
+		// 非 JSON 的字节也透传给 raw callback, 由宿主自行处理
+		if (raw_inbound_cb_) {
+			try { raw_inbound_cb_(jsonString, sender_endpoint.address().to_string(), (int)sender_endpoint.port()); } catch (...) {}
+		}
 		responseEvent.evt = "response";
 		responseEvent.msg = "JSON parse error: " + std::string(e.what());
 		sendEvent(responseEvent, sender_endpoint.address().to_string(), std::to_string(sender_endpoint.port()));

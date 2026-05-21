@@ -1,7 +1,40 @@
 <IORoot xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
 	<Device Name="Standard" Type="Standard" Index="0" />
+
+	<Device Name="Simulator" Type="External" DllName="Simulator" Index="0">
+		<OAction Name="Reset">
+			<Key Name="OAxis_09" />
+		</OAction>
+		<OAction Name="DoorOpen">
+			<Key Name="OAxis_32" />
+		</OAction>
+		<OAction Name="DoorClose">
+			<Key Name="OAxis_33" />
+		</OAction>
+		<OAction Name="Water">
+			<Key Name="OAxis_16" />
+		</OAction>
+		<OAction Name="Snow">
+			<Key Name="OAxis_17" />
+		</OAction>
+		<OAction Name="Wind">
+			<Key Name="OAxis_18" />
+		</OAction>
+		<OAction Name="Fog">
+			<Key Name="OAxis_19" />
+		</OAction>
+		<OAction Name="Hot">
+			<Key Name="OAxis_20" />
+		</OAction>
+		<OAction Name="Light">
+			<Key Name="OAxis_21" />
+		</OAction>
+		<OAction Name="Vibrate">
+			<Key Name="OAxis_22" />
+		</OAction>
+	</Device>
 	
-	<Device Name="extDev1" Type="External" DllName="modbus" Index="1">
+	<Device Name="extDev1" Type="External" DllName="snap7" Index="1">
 		<Action Name="PlayVideo_0">
 			<Key Name="A" />
 			<Key Name="Button_00" />

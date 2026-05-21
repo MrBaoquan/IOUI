@@ -1,0 +1,57 @@
+udp: 端口号5501
+
+
+========上位机对下位机=======================
+
+reset  //全部复位，特效全关
+yaw:0.5    picth:0.5    roll:0.5  //平台欧拉角：0.5表示幅度,文本字符中间空格不限
+
+特效:
+
+water:on   //喷水开
+water:off  //关
+
+snow:on  //雪
+snow:off
+
+wind:on  //冷风
+wind:off
+
+fog:on  //雾
+fog:off
+
+hot:on  //热风
+hot:off
+
+light:on //闪电
+light:off 
+
+vibrate:on  //震动
+vibrate:off
+
+========下位机对上位机=======================
+door1:xxx         //门角度， 0---270度 ，xxx表示角度 有数据变化会发，没有变化每10秒发一次角度
+door2:xxx         //门角度， 0---270度 ，xxx表示角度
+door3:xxx         //门角度， 0---270度 ，xxx表示角度
+door4:xxx         //门角度， 0---270度 ，xxx表示角度
+
+
+端口UDP,18888
+
+文本协议。
+
+p1, 播放第一部
+p2, 播放第二部
+。。。。。
+
+
+stop,  停止
+yags,  压杆升
+yagj,   压杆降
+
+kaim,  开门
+guam, 关门
+
+jinj,  前进
+hout,后退
+tinz, 车停止

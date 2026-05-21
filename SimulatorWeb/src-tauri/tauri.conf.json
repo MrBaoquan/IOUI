@@ -1,0 +1,30 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "SimulatorWeb",
+  "version": "0.1.0",
+  "identifier": "com.dnhper.ioui.simulator",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:5173",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../Config/Simulator/web"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Simulator Workbench",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 980,
+        "minHeight": 620
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all"
+  }
+}
