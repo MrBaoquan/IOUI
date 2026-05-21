@@ -7,14 +7,25 @@
 // 若遇到 winsock 相关重定义 取消注释下面宏定义
 #pragma once
 
+#include "IOUIPlatform.h"
+#if IOUI_PLATFORM_WINDOWS
 #include <WinSock2.h>
 #include <WS2tcpip.h>
+#else
+#include <boost/asio.hpp>
+#include <array>
+#include <chrono>
+#endif
 #include <string>
 #include <thread>
 #include <queue>
 #include <mutex>
+#include <vector>
+#include <cstring>
 
+#if IOUI_PLATFORM_WINDOWS
 #pragma comment(lib,"WS2_32.lib")
+#endif
 
 enum TIType
 {
@@ -75,6 +86,7 @@ private:
     friend class TISocket;
 };
 
+#if IOUI_PLATFORM_WINDOWS
 class TISocket
 {
 public:
@@ -256,3 +268,116 @@ private:
 
     bool bExit = false;
 };
+#else
+class TISocket
+{
+public:
+    TISocket()
+        : udpSocket(ioContext)
+    {
+    }
+
+    ~TISocket()
+    {
+        Exit();
+    }
+
+    void StartReceived()
+    {
+        bExit = false;
+        queryMsgThread = std::thread(&TISocket::UpdateMessage, this);
+    }
+
+    void Exit()
+    {
+        bExit = true;
+        boost::system::error_code error;
+        if (udpSocket.is_open())
+        {
+            udpSocket.cancel(error);
+            udpSocket.close(error);
+        }
+        if (queryMsgThread.joinable())
+        {
+            queryMsgThread.join();
+        }
+    }
+
+    int Initialize(TIType InType, unsigned short localPort)
+    {
+        tcpipType = InType;
+        if (tcpipType != UDP)
+        {
+            return 0;
+        }
+
+        boost::system::error_code error;
+        udpSocket.open(boost::asio::ip::udp::v4(), error);
+        if (error) return 0;
+
+        udpSocket.set_option(boost::asio::socket_base::reuse_address(true), error);
+        udpSocket.bind(boost::asio::ip::udp::endpoint(boost::asio::ip::udp::v4(), localPort), error);
+        if (error) return 0;
+
+        udpSocket.non_blocking(true, error);
+        return error ? 0 : 1;
+    }
+
+    void SetRemoteAddr(std::string remoteIP, unsigned short remotePort)
+    {
+        boost::system::error_code error;
+        remoteEndpoint = boost::asio::ip::udp::endpoint(boost::asio::ip::make_address(remoteIP, error), remotePort);
+    }
+
+    int Send(const char* sendBuf, int length = -1)
+    {
+        if (!udpSocket.is_open() || !sendBuf)
+        {
+            return -1;
+        }
+        if (length == -1)
+        {
+            length = static_cast<int>(std::strlen(sendBuf));
+        }
+        boost::system::error_code error;
+        std::size_t sent = udpSocket.send_to(boost::asio::buffer(sendBuf, static_cast<std::size_t>(length)), remoteEndpoint, 0, error);
+        return error ? -1 : static_cast<int>(sent);
+    }
+
+    void UpdateConnect()
+    {
+    }
+
+    void UpdateMessage()
+    {
+        while (!bExit)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(35));
+            if (!udpSocket.is_open()) continue;
+
+            boost::asio::ip::udp::endpoint senderEndpoint;
+            boost::system::error_code error;
+            std::size_t received = udpSocket.receive_from(boost::asio::buffer(buffer), senderEndpoint, 0, error);
+            if (!error && received > 0)
+            {
+                tiMessage.AddMessage(MessageInfo(senderEndpoint.address().to_string(), senderEndpoint.port(), std::string(buffer.data(), received)));
+            }
+        }
+    }
+
+    TIMessage& GetMessage()
+    {
+        return tiMessage;
+    }
+
+private:
+    TIType tcpipType = UDP;
+    TIMessage tiMessage;
+    boost::asio::io_context ioContext;
+    boost::asio::ip::udp::socket udpSocket;
+    boost::asio::ip::udp::endpoint remoteEndpoint;
+    std::thread queryMsgThread;
+    std::array<char, 512> buffer{};
+    bool bExit = false;
+};
+#endif

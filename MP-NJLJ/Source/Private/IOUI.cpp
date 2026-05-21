@@ -9,7 +9,7 @@
 #include "ChairDevManager.h"
 
 DeviceInfo devInfo;
-IOUI_API DeviceInfo* __stdcall Initialize()
+IOUI_API DeviceInfo* IOUI_CALL Initialize()
 {
 	devInfo.InputCount = 32;
 	devInfo.OutputCount = 32;
@@ -17,21 +17,21 @@ IOUI_API DeviceInfo* __stdcall Initialize()
     return &devInfo;
 }
 
-IOUI_API int __stdcall OpenDevice(uint8 deviceIndex)
+IOUI_API int IOUI_CALL OpenDevice(uint8 deviceIndex)
 {
 	int _retCode = ChairDevManager::Instance().InitDevice((int)deviceIndex);
 	ChairDevManager::Instance().Reset();
 	return _retCode;
 }
 
-IOUI_API int __stdcall CloseDevice(uint8 deviceIndex)
+IOUI_API int IOUI_CALL CloseDevice(uint8 deviceIndex)
 {
 	ChairDevManager::Instance().Reset();
 	ChairDevManager::Instance().Exit();
     return 1;
 }
 
-IOUI_API int __stdcall SetDeviceDO(uint8 deviceIndex, short* InDOStatus)
+IOUI_API int IOUI_CALL SetDeviceDO(uint8 deviceIndex, short* InDOStatus)
 {
 	static short defaultTime = -1;
 	if (InDOStatus[0] != 0) {
@@ -52,21 +52,21 @@ IOUI_API int __stdcall SetDeviceDO(uint8 deviceIndex, short* InDOStatus)
     return 1;
 }
 
-IOUI_API int __stdcall GetDeviceDO(uint8 deviceIndex, short* OutDOStatus)
+IOUI_API int IOUI_CALL GetDeviceDO(uint8 deviceIndex, short* OutDOStatus)
 {
     return 0;
 }
 
-IOUI_API int __stdcall GetDeviceDI(uint8 deviceIndex, BYTE* OutDIStatus)
+IOUI_API int IOUI_CALL GetDeviceDI(uint8 deviceIndex, BYTE* OutDIStatus)
 {
     return 0;
 }
 
-IOUI_API int __stdcall GetDeviceAD(uint8 deviceIndex, short* OutADStatus)
+IOUI_API int IOUI_CALL GetDeviceAD(uint8 deviceIndex, short* OutADStatus)
 {
     return 0;
 }
 
-IOUI_API int __stdcall RefreshStreamingData(uint8 deviceIndex, BYTE* Data, unsigned int Size) {
+IOUI_API int IOUI_CALL RefreshStreamingData(uint8 deviceIndex, BYTE* Data, unsigned int Size) {
 	return 0;
 }
