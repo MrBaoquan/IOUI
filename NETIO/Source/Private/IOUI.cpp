@@ -24,7 +24,7 @@
 namespace dh = DevelopHelper;
 
 DeviceInfo devInfo;
-IOUI_API DeviceInfo* __stdcall Initialize()
+IOUI_API DeviceInfo* IOUI_CALL Initialize()
 {
 	devInfo.InputCount = 255;
 	devInfo.OutputCount = 255;
@@ -701,7 +701,7 @@ static void SpawnOutboundTcp(uint8 devIdx, DeviceContext& ctx, const std::string
 }
 
 // OpenDevice函数，读取配置并初始化设备上下文
-IOUI_API int __stdcall OpenDevice(uint8 deviceIndex)
+IOUI_API int IOUI_CALL OpenDevice(uint8 deviceIndex)
 {
 	int _port = 20000 + deviceIndex;
 
@@ -905,7 +905,7 @@ IOUI_API int __stdcall OpenDevice(uint8 deviceIndex)
 }
 
 // CloseDevice函数，释放设备上下文资源
-IOUI_API int __stdcall CloseDevice(uint8 deviceIndex)
+IOUI_API int IOUI_CALL CloseDevice(uint8 deviceIndex)
 {
 	auto it = deviceContexts.find(deviceIndex);
 	if (it != deviceContexts.end()) {
@@ -934,7 +934,7 @@ IOUI_API int __stdcall CloseDevice(uint8 deviceIndex)
 	return 1;
 }
 
-IOUI_API int __stdcall SetDeviceDO(uint8 deviceIndex, short* InDOStatus)
+IOUI_API int IOUI_CALL SetDeviceDO(uint8 deviceIndex, short* InDOStatus)
 {
 	auto& ctx = deviceContexts[deviceIndex];
 	// 未初始化 (既无 UDP 也无 ws/tcp server) 视为不支持
@@ -1105,7 +1105,7 @@ IOUI_API int __stdcall SetDeviceDO(uint8 deviceIndex, short* InDOStatus)
 	return 1;
 }
 
-IOUI_API int __stdcall GetDeviceDO(uint8 deviceIndex, short* OutDOStatus)
+IOUI_API int IOUI_CALL GetDeviceDO(uint8 deviceIndex, short* OutDOStatus)
 {
 	auto& ctx = deviceContexts[deviceIndex];
 	auto& lastDOStatus = ctx.lastDOStatus;
@@ -1114,7 +1114,7 @@ IOUI_API int __stdcall GetDeviceDO(uint8 deviceIndex, short* OutDOStatus)
 	return 1;
 }
 
-IOUI_API int __stdcall GetDeviceDI(uint8 deviceIndex, BYTE* OutDIStatus)
+IOUI_API int IOUI_CALL GetDeviceDI(uint8 deviceIndex, BYTE* OutDIStatus)
 {
 	auto& ctx = deviceContexts[deviceIndex];
 
@@ -1215,7 +1215,7 @@ IOUI_API int __stdcall GetDeviceDI(uint8 deviceIndex, BYTE* OutDIStatus)
 	return any ? 1 : 0;
 }
 
-IOUI_API int __stdcall GetDeviceAD(uint8 deviceIndex, short* OutADStatus)
+IOUI_API int IOUI_CALL GetDeviceAD(uint8 deviceIndex, short* OutADStatus)
 {
 	auto& ctx = deviceContexts[deviceIndex];
 
@@ -1254,7 +1254,7 @@ IOUI_API int __stdcall GetDeviceAD(uint8 deviceIndex, short* OutADStatus)
 	return any ? 1 : 0;
 }
 
-IOUI_API int __stdcall RefreshStreamingData(uint8 deviceIndex, BYTE* Data, unsigned int Size)
+IOUI_API int IOUI_CALL RefreshStreamingData(uint8 deviceIndex, BYTE* Data, unsigned int Size)
 {
 	return 0;
 }
@@ -1268,7 +1268,7 @@ IOUI_API int __stdcall RefreshStreamingData(uint8 deviceIndex, BYTE* Data, unsig
 //  - tcp : NDJSON 行广播给所有已连接对端
 //  - udp : 原文本 UDP 发送到 remote_ip:remote_port (不再按 Event 框架解析)
 // 三种协议下接收端收到的 JSON 字节与宿主写入的一致.
-IOUI_API int __stdcall WritePluginChannel(uint8 deviceIndex, const char* channelName, const BYTE* data, unsigned int size)
+IOUI_API int IOUI_CALL WritePluginChannel(uint8 deviceIndex, const char* channelName, const BYTE* data, unsigned int size)
 {
 	if (!channelName) return 0;
 	auto it = deviceContexts.find(deviceIndex);
@@ -1509,7 +1509,7 @@ IOUI_API int __stdcall WritePluginChannel(uint8 deviceIndex, const char* channel
 	return 0;
 }
 
-IOUI_API int __stdcall SetPluginChannelDispatcher(uint8 deviceIndex, void* dispatcher, void* userData)
+IOUI_API int IOUI_CALL SetPluginChannelDispatcher(uint8 deviceIndex, void* dispatcher, void* userData)
 {
 	auto& ctx = deviceContexts[deviceIndex];
 	return ctx.channelBinding.SetDispatcher(dispatcher, userData);

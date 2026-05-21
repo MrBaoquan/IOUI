@@ -6,16 +6,11 @@
 
 #pragma once
 
-#include <stdint.h>  // 添加此行，定义 int32_t 等标准整数类型
+#include <stdint.h>
+#include "IOUIPlatform.h"
 
-#ifdef IOUI_EXPORTS
-#define IOUI_API __declspec(dllexport)
-#else
-#define IOUI_API __declspec(dllimport)
-#endif
-
-typedef unsigned __int8 uint8;
-typedef unsigned   char BYTE;
+typedef uint8_t uint8;
+typedef uint8_t BYTE;
 
 struct IOUI_API DeviceInfo
 {
@@ -29,21 +24,21 @@ struct IOUI_API DeviceInfo
 
 extern "C"
 {
-    IOUI_API DeviceInfo* __stdcall Initialize();
+    IOUI_API DeviceInfo* IOUI_CALL Initialize();
 
     /**
     * 打开 External 设备
     * @param deviceIndex : 设备索引
     * @return 成功返回1 否则返回 0
     */
-    IOUI_API int __stdcall OpenDevice(uint8 deviceIndex);
+    IOUI_API int IOUI_CALL OpenDevice(uint8 deviceIndex);
 
     /**
     * 关闭 External 设备
     * @param deviceIndex : 设备索引
     * @return 成功返回1 否则返回 0
     */
-    IOUI_API int __stdcall CloseDevice(uint8 deviceIndex);
+    IOUI_API int IOUI_CALL CloseDevice(uint8 deviceIndex);
 
     /**
     * 设置 External 设备输出状态
@@ -51,7 +46,7 @@ extern "C"
     * @param InDOStatus : 输入开关量状态 BYTE[32]
     * @return 成功返回1 否则返回 0
     */
-    IOUI_API int __stdcall SetDeviceDO(uint8 deviceIndex, short*  InDOStatus);
+    IOUI_API int IOUI_CALL SetDeviceDO(uint8 deviceIndex, short*  InDOStatus);
 
     /**
     * 获取 External 设备输出状态
@@ -59,7 +54,7 @@ extern "C"
     * @param InDOStatus : 输出开关量状态 BYTE[32]
     * @return 成功返回1 否则返回 0
     */
-    IOUI_API int __stdcall GetDeviceDO(uint8 deviceIndex, short* OutDOStatus);
+    IOUI_API int IOUI_CALL GetDeviceDO(uint8 deviceIndex, short* OutDOStatus);
 
     /**
     * 获取 External 设备输入状态
@@ -67,7 +62,7 @@ extern "C"
     * @param InDOStatus : 输入开关量状态 BYTE[32]
     * @return 成功返回1 否则返回 0
     */
-    IOUI_API int __stdcall GetDeviceDI(uint8 deviceIndex, BYTE* OutDIStatus);
+    IOUI_API int IOUI_CALL GetDeviceDI(uint8 deviceIndex, BYTE* OutDIStatus);
 
     /**
     * 获取 External 设备模拟量输入状态
@@ -75,9 +70,9 @@ extern "C"
     * @param OutADStatus : 输出模拟量状态 int32_t[255] 支持更大范围的数据
     * @return 成功返回1 否则返回 0
     */
-    IOUI_API int __stdcall GetDeviceAD(uint8 deviceIndex, short* OutADStatus);
+    IOUI_API int IOUI_CALL GetDeviceAD(uint8 deviceIndex, short* OutADStatus);
     // 新版
-    IOUI_API int __stdcall GetDeviceAD_INT(uint8 deviceIndex, int32_t* OutADStatus);
+    IOUI_API int IOUI_CALL GetDeviceAD_INT(uint8 deviceIndex, int32_t* OutADStatus);
 
     /**
     * 刷新 External 设备数据流
@@ -86,7 +81,7 @@ extern "C"
     * @param Size: 流数据大小
     * @return 成功返回>0 否则返回 <=0
     */
-    IOUI_API int __stdcall RefreshStreamingData(uint8 deviceIndex, BYTE* Data, unsigned int Size);
+    IOUI_API int IOUI_CALL RefreshStreamingData(uint8 deviceIndex, BYTE* Data, unsigned int Size);
 
     /**
     * 通用插件通道 - 宿主→插件 下行写入
@@ -96,13 +91,13 @@ extern "C"
     * @param size : 字节数
     * @return 成功返回 1 失败返回 0
     */
-    IOUI_API int __stdcall WritePluginChannel(uint8 deviceIndex, const char* channelName, const BYTE* data, unsigned int size);
+    IOUI_API int IOUI_CALL WritePluginChannel(uint8 deviceIndex, const char* channelName, const BYTE* data, unsigned int size);
 
     /**
     * 通用插件通道派发器回调签名
     * 插件收到上行数据时调用此函数通知宿主
     */
-    typedef void(__stdcall *PluginChannelDispatcher)(uint8 deviceIndex, const char* channelName, const BYTE* data, unsigned int size, void* userData);
+    typedef void(IOUI_CALL *PluginChannelDispatcher)(uint8 deviceIndex, const char* channelName, const BYTE* data, unsigned int size, void* userData);
 
     /**
     * 注册通用插件通道的上行派发器
@@ -111,6 +106,6 @@ extern "C"
     * @param userData : 宿主保留值, 将原样传回 dispatcher
     * @return 成功返回 1 失败返回 0
     */
-    IOUI_API int __stdcall SetPluginChannelDispatcher(uint8 deviceIndex, void* dispatcher, void* userData);
+    IOUI_API int IOUI_CALL SetPluginChannelDispatcher(uint8 deviceIndex, void* dispatcher, void* userData);
 
 };
