@@ -1,12 +1,23 @@
 ﻿#pragma once
+#include "IOUI.h"
+
+#include <cctype>
+#include <cstring>
+
+#if IOUI_PLATFORM_WINDOWS
 #include <windows.h>
-#include <vector>
-#include <string>
 #include <psapi.h>   // 用于 EnumProcessModules 函数
+#else
+#include <unistd.h>
+using LONG = int32_t;
+#endif
+
+#include <string>
+#include <vector>
 
 bool CopyTo(BYTE* Src, short* Dst, size_t Count) 
 {
-	ZeroMemory(Dst, sizeof(short) * Count);
+	std::memset(Dst, 0, sizeof(short) * Count);
 	for (size_t _index = 0; _index < Count; ++_index)
 	{
 		Dst[_index] = static_cast<short>(Src[_index]);
@@ -16,7 +27,7 @@ bool CopyTo(BYTE* Src, short* Dst, size_t Count)
 
 bool CopyTo(std::vector<BYTE> Src, short* Dst) 
 {
-	ZeroMemory(Dst, sizeof(short)*Src.size());
+	std::memset(Dst, 0, sizeof(short)*Src.size());
 	for (size_t _index = 0; _index < Src.size(); ++_index)
 	{
 		Dst[_index] = Src[_index];
@@ -26,7 +37,7 @@ bool CopyTo(std::vector<BYTE> Src, short* Dst)
 
 bool CopyTo(short* Src, BYTE* Dst, size_t Count)
 {
-	ZeroMemory(Dst, sizeof(BYTE)*Count);
+	std::memset(Dst, 0, sizeof(BYTE)*Count);
 	for (size_t _index = 0; _index < Count; ++_index)
 	{
 		Dst[_index] = static_cast<BYTE>(Src[_index] > 0 ? 1 : 0);
@@ -36,7 +47,7 @@ bool CopyTo(short* Src, BYTE* Dst, size_t Count)
 
 bool CopyTo(short* Src, short* Dst, size_t Count)
 {
-	ZeroMemory(Dst, sizeof(short) * Count);
+	std::memset(Dst, 0, sizeof(short) * Count);
 	for (size_t _index = 0; _index < Count; ++_index)
 	{
 		Dst[_index] = Src[_index];
@@ -47,7 +58,7 @@ bool CopyTo(short* Src, short* Dst, size_t Count)
 bool CopyTo(short* Src, const std::vector<BYTE>& Dst, size_t Count)
 {
 	BYTE* _DstPtr = const_cast<BYTE*>(Dst.data());
-	ZeroMemory(_DstPtr, sizeof(BYTE)*Count);
+	std::memset(_DstPtr, 0, sizeof(BYTE)*Count);
 	for (size_t _index = 0; _index < Count; ++_index)
 	{
 		_DstPtr[_index] = static_cast<BYTE>(Src[_index]);
@@ -57,7 +68,7 @@ bool CopyTo(short* Src, const std::vector<BYTE>& Dst, size_t Count)
 
 bool CopyTo(LONG* Src, short* Dst, size_t Count)
 {
-	ZeroMemory(Dst, sizeof(short) * Count);
+	std::memset(Dst, 0, sizeof(short) * Count);
 	for (size_t _index = 0; _index < Count; ++_index)
 	{
 		Dst[_index] = static_cast<short>(Src[_index]);
@@ -157,6 +168,7 @@ std::string NormalizePortName(const std::string& portNameInput, int deviceIndex 
 
 std::string getCurrentProcessFullPath()
 {
+#if IOUI_PLATFORM_WINDOWS
 	wchar_t path[MAX_PATH] = { 0 };
 	DWORD length = GetModuleFileNameW(NULL, path, MAX_PATH);
 	if (length == 0 || length == MAX_PATH)
@@ -176,4 +188,9 @@ std::string getCurrentProcessFullPath()
 	WideCharToMultiByte(CP_UTF8, 0, path, -1, &utf8_path[0], size_needed, nullptr, nullptr);
 
 	return utf8_path;
+#else
+	char path[4096] = { 0 };
+	ssize_t length = readlink("/proc/self/exe", path, sizeof(path) - 1);
+	return length > 0 ? std::string(path, static_cast<size_t>(length)) : std::string();
+#endif
 }

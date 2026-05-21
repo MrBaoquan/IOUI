@@ -6,10 +6,23 @@
 
 #pragma once
 #include <string>
+
+#include "IOUIPlatform.h"
+
+#if IOUI_PLATFORM_WINDOWS
 #include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace DevelopHelper
 {
+
+#if IOUI_PLATFORM_WINDOWS
+using ModuleHandle = HMODULE;
+#else
+using ModuleHandle = void*;
+#endif
 
 class Paths
 {
@@ -20,8 +33,9 @@ class Paths
             return instance;
         }
 
-        Paths& SetModule(HMODULE InModule)
+        Paths& SetModule(ModuleHandle InModule)
         {
+#if IOUI_PLATFORM_WINDOWS
             char* module_full_path = new char[MAX_PATH];
             GetModuleFileNameA(InModule, module_full_path, MAX_PATH);
 
@@ -29,11 +43,10 @@ class Paths
             if (module_full_path)
                 delete[] module_full_path;
 
-            size_t pos = full_path.rfind("\\");
-            module_dir = full_path.substr(0, pos + 1);
-            resource_dir = module_dir + "Resources\\";
-            config_dir = module_dir + "Config\\";
-            log_dir = module_dir + "Logs\\";
+            SetFromFullPath(full_path, "\\");
+#else
+            (void)InModule;
+#endif
             return *this;
         }
 		const std::string& GetModuleDir() const{ return module_dir; }
@@ -43,6 +56,7 @@ class Paths
 	private:
 		Paths()
         {
+#if IOUI_PLATFORM_WINDOWS
             char* module_full_path = new char[MAX_PATH];
             GetModuleFileNameA(NULL, module_full_path, MAX_PATH);
 
@@ -50,16 +64,26 @@ class Paths
             if (module_full_path)
                 delete[] module_full_path;
 
-            size_t pos = full_path.rfind("\\");
-            module_dir = full_path.substr(0, pos + 1);
-            resource_dir = module_dir + "Resources\\";
-            config_dir = module_dir + "Config\\";
-            log_dir = module_dir + "Logs\\";
+            SetFromFullPath(full_path, "\\");
+#else
+            char module_full_path[4096] = { 0 };
+            ssize_t length = readlink("/proc/self/exe", module_full_path, sizeof(module_full_path) - 1);
+            SetFromFullPath(length > 0 ? std::string(module_full_path, static_cast<size_t>(length)) : std::string(), "/");
+#endif
         }
 
         ~Paths() {};
 
-        HMODULE hModule = nullptr;
+		void SetFromFullPath(const std::string& full_path, const std::string& separator)
+		{
+			size_t pos = full_path.rfind(separator);
+			module_dir = pos == std::string::npos ? "." + separator : full_path.substr(0, pos + 1);
+			resource_dir = module_dir + "Resources" + separator;
+			config_dir = module_dir + "Config" + separator;
+			log_dir = module_dir + "Logs" + separator;
+		}
+
+        ModuleHandle hModule = nullptr;
 		std::string module_dir;
 		std::string resource_dir;
 		std::string config_dir;
