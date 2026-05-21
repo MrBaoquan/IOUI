@@ -29,6 +29,11 @@ extern "C"
     /** Required: process-wide plugin capability initialization. */
     IOUI_API DeviceInfo* IOUI_CALL Initialize();
 
+    /** Optional: set host runtime root before Initialize/OpenDevice.
+    * Runtime root contains Config/, Logs/, and ExternalLibraries/.
+    */
+    IOUI_API int IOUI_CALL SetPluginRuntimeRoot(const char* runtimeRoot);
+
     /** Required: open one configured device instance. 
     * 打开 External 设备
     * @param deviceIndex : 设备索引

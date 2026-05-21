@@ -7,6 +7,9 @@
 #include <stdlib.h>
 #include "IOUI.h"
 #include "ChairDevManager.h"
+#include "Paths.hpp"
+
+namespace dh = DevelopHelper;
 
 DeviceInfo devInfo;
 IOUI_API DeviceInfo* IOUI_CALL Initialize()
@@ -15,6 +18,13 @@ IOUI_API DeviceInfo* IOUI_CALL Initialize()
 	devInfo.OutputCount = 32;
 	devInfo.AxisCount = 0;
     return &devInfo;
+}
+
+IOUI_API int IOUI_CALL SetPluginRuntimeRoot(const char* runtimeRoot)
+{
+	if (!runtimeRoot || runtimeRoot[0] == '\0') return 0;
+	dh::Paths::Instance().SetRuntimeRoot(runtimeRoot);
+	return 1;
 }
 
 IOUI_API int IOUI_CALL OpenDevice(uint8 deviceIndex)

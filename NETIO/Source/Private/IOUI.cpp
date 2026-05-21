@@ -32,6 +32,13 @@ IOUI_API DeviceInfo* IOUI_CALL Initialize()
 	return &devInfo;
 }
 
+IOUI_API int IOUI_CALL SetPluginRuntimeRoot(const char* runtimeRoot)
+{
+	if (!runtimeRoot || runtimeRoot[0] == '\0') return 0;
+	dh::Paths::Instance().SetRuntimeRoot(runtimeRoot);
+	return 1;
+}
+
 // 定义设备上下文结构体，统一管理设备相关状态与配置
 //
 // 单实例单协议: protocol = udp | tcp | ws, 由 Config/NETIO[/<idx>]/config.ini 决定.
@@ -705,8 +712,7 @@ IOUI_API int IOUI_CALL OpenDevice(uint8 deviceIndex)
 {
 	int _port = 20000 + deviceIndex;
 
-	std::string path = dh::Paths::Instance().GetModuleDir();
-	std::string config_file_path = path + "Config\\NETIO\\config.ini";
+	std::string config_file_path = dh::Paths::Instance().GetConfigDir() + "NETIO/config.ini";
 
 	if (!g_iniFile) g_iniFile = std::make_shared<mINI::INIFile>(config_file_path);
 	if (!g_iniStructure) g_iniStructure = std::make_shared<mINI::INIStructure>();

@@ -49,6 +49,12 @@ class Paths
 #endif
             return *this;
         }
+
+        Paths& SetRuntimeRoot(const std::string& InRuntimeRoot)
+        {
+            SetDirectoriesFromRoot(InRuntimeRoot);
+            return *this;
+        }
 		const std::string& GetModuleDir() const{ return module_dir; }
 		const std::string& GetResourceDir() const{ return resource_dir; }
 		const std::string& GetConfigDir() const{ return config_dir; }
@@ -77,11 +83,39 @@ class Paths
 		void SetFromFullPath(const std::string& full_path, const std::string& separator)
 		{
 			size_t pos = full_path.rfind(separator);
-			module_dir = pos == std::string::npos ? "." + separator : full_path.substr(0, pos + 1);
-			resource_dir = module_dir + "Resources" + separator;
-			config_dir = module_dir + "Config" + separator;
-			log_dir = module_dir + "Logs" + separator;
+			SetDirectoriesFromRoot(pos == std::string::npos ? "." + separator : full_path.substr(0, pos + 1));
 		}
+
+        static char DirectorySeparator()
+        {
+#if IOUI_PLATFORM_WINDOWS
+            return '\\';
+#else
+            return '/';
+#endif
+        }
+
+        static std::string NormalizeBaseDir(std::string base)
+        {
+            if (!base.empty() && base.back() != '\\' && base.back() != '/')
+            {
+                base.push_back(DirectorySeparator());
+            }
+            return base;
+        }
+
+        static std::string AppendDir(const std::string& base, const char* child)
+        {
+            return base + child + DirectorySeparator();
+        }
+
+        void SetDirectoriesFromRoot(const std::string& root_path)
+        {
+            module_dir = NormalizeBaseDir(root_path);
+            resource_dir = AppendDir(module_dir, "Resources");
+            config_dir = AppendDir(module_dir, "Config");
+            log_dir = AppendDir(module_dir, "Logs");
+        }
 
         ModuleHandle hModule = nullptr;
 		std::string module_dir;
