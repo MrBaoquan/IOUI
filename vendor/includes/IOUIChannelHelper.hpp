@@ -115,10 +115,10 @@ namespace ioui
     public:
         using Dispatcher = PluginChannelDispatcher;
 
-        int SetDispatcher(void* dispatcher, void* userData)
+        int SetDispatcher(Dispatcher dispatcher, void* userData)
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            dispatcher_ = reinterpret_cast<Dispatcher>(dispatcher);
+            dispatcher_ = dispatcher;
             userData_ = userData;
             return 1;
         }

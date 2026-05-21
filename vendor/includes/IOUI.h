@@ -106,6 +106,6 @@ extern "C"
     * @param userData : 宿主保留值, 将原样传回 dispatcher
     * @return 成功返回 1 失败返回 0
     */
-    IOUI_API int IOUI_CALL SetPluginChannelDispatcher(uint8 deviceIndex, void* dispatcher, void* userData);
+    IOUI_API int IOUI_CALL SetPluginChannelDispatcher(uint8 deviceIndex, PluginChannelDispatcher dispatcher, void* userData);
 
 };

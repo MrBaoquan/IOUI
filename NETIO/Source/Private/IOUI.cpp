@@ -1509,7 +1509,7 @@ IOUI_API int IOUI_CALL WritePluginChannel(uint8 deviceIndex, const char* channel
 	return 0;
 }
 
-IOUI_API int IOUI_CALL SetPluginChannelDispatcher(uint8 deviceIndex, void* dispatcher, void* userData)
+IOUI_API int IOUI_CALL SetPluginChannelDispatcher(uint8 deviceIndex, PluginChannelDispatcher dispatcher, void* userData)
 {
 	auto& ctx = deviceContexts[deviceIndex];
 	return ctx.channelBinding.SetDispatcher(dispatcher, userData);
