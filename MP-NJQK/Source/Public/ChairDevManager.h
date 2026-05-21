@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include <functional>
+#include <string>
 
 class TISocket;
 class ChairDevice;
@@ -39,7 +40,7 @@ private:
 	ChairDevManager(ChairDevManager&);
 
 private:
-	char* ip="127.0.0.1";
+	std::string ip = "127.0.0.1";
 	int port = 5050;
 	unsigned int bufferLength = 32;
 

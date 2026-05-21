@@ -1,5 +1,6 @@
 ﻿#include "ChairDevice.h"
 #include "TISocket.hpp"
+#include <cstring>
 
 ChairDevice::ChairDevice()
 {
@@ -16,7 +17,7 @@ const unsigned char* ChairDevice::GetActionCommand()
 	float fPitch = this->Pose.X;
 	float fRoll = this->Pose.Z;
 
-	ZeroMemory(buffer, sizeof(unsigned char)*32);
+	std::memset(buffer, 0, sizeof(unsigned char)*32);
 	//帧头1、2
 	buffer[0] = 0xFB; buffer[1] = 0xFD;
 	//一号电缸伸长量，单位位电缸总行程/65535，最大值位65535.

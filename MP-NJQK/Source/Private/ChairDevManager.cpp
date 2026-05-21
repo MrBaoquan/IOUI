@@ -1,13 +1,15 @@
 ﻿#include "ChairDevManager.h"
 #include <iostream>
 #include <math.h>
+#include <algorithm>
 #include "rapidxml/rapidxml.hpp"
 #include "rapidxml/rapidxml_utils.hpp"
 #include "TISocket.hpp"
 #include "ChairDevice.h"
 #include "Paths.hpp"
+#include "IOUIPlatform.h"
 
-#define clamp(val, lower, upper) (min(upper, max(val, lower)))
+#define clamp(val, lower, upper) ((std::min)((upper), (std::max)((val), (lower))))
 
 ChairDevManager& ChairDevManager::Instance()
 {
@@ -54,8 +56,13 @@ int ChairDevManager::InitDevice()
 	}
 	catch (const std::exception error)
 	{
+#if IOUI_PLATFORM_WINDOWS
 		MessageBoxA(nullptr, error.what(), "Error:ȷ���ļ��Ƿ����", MB_OK);
 		exit(-1);
+#else
+		std::cerr << "MP-NJQK config error: " << error.what() << std::endl;
+		return 0;
+#endif
 	}
 	return 0;
 }
