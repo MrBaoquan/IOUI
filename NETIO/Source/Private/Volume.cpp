@@ -1,7 +1,11 @@
 ﻿#include "Volume.h"
+#include "IOUIPlatform.h"
+
+#include <algorithm>
+
+#if IOUI_PLATFORM_WINDOWS
 #include <mmdeviceapi.h>
 #include <Endpointvolume.h>
-#include <algorithm>
 
 #define SAFE_RELEASE(punk)  \
 	if ((punk) != NULL)  \
@@ -99,4 +103,33 @@ VOLUME_API void DecreaseVolume(float nVolume/*=0.1f*/)
 	currentVolume -= nVolume;
 	SetVolume(currentVolume);
 }
+#else
+
+VOLUME_API float GetVolume()
+{
+	return 0.0f;
+}
+
+VOLUME_API void SetVolume(float)
+{
+}
+
+VOLUME_API void SetMute(bool)
+{
+}
+
+VOLUME_API bool GetMute()
+{
+	return false;
+}
+
+VOLUME_API void IncreaseVolume(float)
+{
+}
+
+VOLUME_API void DecreaseVolume(float)
+{
+}
+
+#endif
 

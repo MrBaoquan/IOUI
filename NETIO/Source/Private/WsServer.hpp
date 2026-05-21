@@ -18,6 +18,12 @@
  */
 #pragma once
 
+#include "IOUIPlatform.h"
+
+#if !IOUI_PLATFORM_WINDOWS
+#error "WsServer.hpp is Windows-only legacy code. Use NetIoServers.hpp for cross-platform NETIO builds."
+#endif
+
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>

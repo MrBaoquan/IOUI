@@ -4,6 +4,9 @@
  *  Email: mrma617@gmail.com
  */
 
+#include "IOUIPlatform.h"
+
+#if IOUI_PLATFORM_WINDOWS
 #include <windows.h>
 #include "Paths.hpp"
 
@@ -38,3 +41,4 @@ BOOL WINAPI DllMain(
     }
     return TRUE;
 }
+#endif

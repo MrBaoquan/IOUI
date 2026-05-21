@@ -1,6 +1,11 @@
 ﻿#include "NetIO.h"
+#if IOUI_PLATFORM_WINDOWS
 #include <windows.h> // 用于获取进程名及OutputDebugStringA
 #include <psapi.h>   // 用于 EnumProcessModules 函数
+#else
+#include <unistd.h>
+#endif
+#include <cstring>
 #include <iostream>  // 用于 std::cout（可根据需要移除）
 #include <mutex>     // C++17 std::scoped_lock
 
@@ -286,6 +291,7 @@ std::set<std::string> NetIO::getLocalIPAddresses() {
 	return ipAddresses;
 }
 
+#if IOUI_PLATFORM_WINDOWS
 std::string GbkToUtf8(const std::string& gbkStr)
 {
 	int len = MultiByteToWideChar(CP_ACP, 0, gbkStr.c_str(), -1, NULL, 0);
@@ -304,9 +310,11 @@ std::string GbkToUtf8(const std::string& gbkStr)
 
 	return strTemp;
 }
+#endif
 
 // 获取当前进程名称（不包括路径和后缀名）
 std::string NetIO::getProcessName() {
+#if IOUI_PLATFORM_WINDOWS
 	wchar_t process_name[MAX_PATH] = { 0 };
 	DWORD process_id = GetCurrentProcessId();
 	HANDLE hProcess = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, process_id);
@@ -335,6 +343,23 @@ std::string NetIO::getProcessName() {
 	}
 
 	return full_process_name;
+#else
+	char process_name[4096] = { 0 };
+	ssize_t length = readlink("/proc/self/exe", process_name, sizeof(process_name) - 1);
+	std::string full_process_name = length > 0 ? std::string(process_name, static_cast<size_t>(length)) : std::string("netio");
+
+	size_t last_slash_idx = full_process_name.find_last_of("/");
+	if (last_slash_idx != std::string::npos) {
+		full_process_name = full_process_name.substr(last_slash_idx + 1);
+	}
+
+	size_t dot_idx = full_process_name.find_last_of(".");
+	if (dot_idx != std::string::npos) {
+		full_process_name = full_process_name.substr(0, dot_idx);
+	}
+
+	return full_process_name.empty() ? std::string("netio") : full_process_name;
+#endif
 }
 
 // 接收消息线程

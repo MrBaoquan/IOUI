@@ -16,8 +16,11 @@
 #include <list> // 用于存储事件队列
 #include <deque> // 用于存储事件队列
 #include <functional>
+#include "IOUI.h"
+#if IOUI_PLATFORM_WINDOWS
 #include <windows.h> // 用于获取进程名
 #include <psapi.h> // 用于 EnumProcessModules 函数
+#endif
 
 // 定义事件对象结构
 struct Event {
