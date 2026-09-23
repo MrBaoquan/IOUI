@@ -189,7 +189,12 @@ R = Ry(yaw+angle) · Rx(pitch) · Rz(-roll)   ← 欧拉序 YXZ，偏航在最�
 | ② | **设备声明量程** | 绝对区间：`min + normalized * (max - min)`（支持非对称） | **唯一真相源**。内容保持设备无关，换平台只改设备配置 |
 | ③ | 直通 | `normalized` | 两者都未声明；保持既有动作文件行为不变 |
 
-**设备声明量程的载体（当前）**：本插件 `config.ini` 的 `[channel_range]` 段——
+**设备声明量程的来源（按优先级）**：
+
+| 优先级 | 来源 | 形式 |
+| ------ | ---- | ---- |
+| ① | 设备自述 **capabilities**：RPC topic `plugin.capabilities` → `motion.channel_range[]` | `{"channel":"OAxis_01","min":-30,"max":30,"unit":"deg"}` |
+| ② | 本插件 `config.ini` 的 `[channel_range]` 段（capabilities 不可用时兜底） | `OAxis_01 = -30, 30, deg` |
 
 ```ini
 [channel_range]
@@ -200,11 +205,17 @@ OAxis_16 = 0, 1, bool       ; 特效等二元通道
 ```
 
 - 语义：归一化 `0 → min`、`1 → max`
-- 本插件**自身不解析**该段（mINI 忽略未知段），它是对宿主的声明
-- IOStudio 侧由 `Services/Motion/DeviceRangeCatalog` 读取：先从 `Config/IODevice.xml`
-  取 `Device Name → DllName`，再读 `Config/<DllName>/config.ini` 的该段；读不到即直通
-- ⚠️ **该段目前是手写的**。更彻底的做法是由插件把量程写进 **capabilities**（`motion.travel.*`
-  已有对应数值），宿主从 capabilities 读取，这样连这段 ini 都不用维护 —— 待办
+- `motion.channel_range[]` 由插件从 `motion_travel_*` **派生**，因此与三维视图软限位**同源**，
+  不必再维护一份量程表 —— 这是首选来源
+- 本插件**自身不解析** `[channel_range]` 段（mINI 忽略未知段），它只是对宿主的声明
+- IOStudio 侧由 `Services/Motion/DeviceRangeCatalog` 读取：首选 capabilities，其次
+  `Config/IODevice.xml` → `Config/<DllName>/config.ini` 的该段；都读不到即直通
+- **时序约束**：读 capabilities 要走 native RPC，而设备派发本身跑在 native tick 内，
+  在派发路径发 RPC 不安全。因此拆成 `Resolve`（派发路径只查缓存）+
+  `Prime`（时间轴加载 / Play 等安全时机预热一次）
+
+> 已落地并验证：探针文件内不写量程、并临时移除 `[channel_range]` 段后，仅靠 capabilities
+> 即得到正确的工程量（pitch 18 → −12，z 180 → −120）。
 
 > 判定原则：**量程属于设备，不属于内容**。把 ±30° 写进 `.motion` 会让同一套节目无法复用到
 > 另一台行程不同的平台；而 `IODevice.xml` 在 UNIPlayer 侧是**编译产物**，手工往里加量程会被
