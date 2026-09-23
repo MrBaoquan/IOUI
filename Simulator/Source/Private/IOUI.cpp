@@ -2839,6 +2839,26 @@ IOUI_API int IOUI_CALL GetDeviceDOF(uint8 deviceIndex, float *OutDOStatus)
         return 1; });
 }
 
+// V2: int32 版 AD 读回。宿主早已声明/探测/调用该入口 (见 ExternalIO::GetDeviceAD(vector<int32_t>)
+// 与 HasGetDeviceAD_INT), 但本插件此前既未实现也未在 Module.def 导出 → 宿主恒回落 V1 short。
+// 补上后 AD 方向与 DO 方向的 V2 范式保持一致。
+IOUI_API int IOUI_CALL GetDeviceAD_INT(uint8 deviceIndex, int32_t *OutADStatus)
+{
+    if (!OutADStatus)
+    {
+        return 0;
+    }
+
+    return WithContext(deviceIndex, [OutADStatus](DeviceContext &context) -> int
+                       {
+        std::lock_guard<std::mutex> lock(context.mutex);
+        for (size_t index = 0; index < kLegacyIoCount; ++index)
+        {
+            OutADStatus[index] = static_cast<int32_t>(context.adStatus[index]);
+        }
+        return 1; });
+}
+
 IOUI_API int IOUI_CALL GetDeviceDO(uint8 deviceIndex, short *OutDOStatus)
 {
     if (!OutDOStatus)
