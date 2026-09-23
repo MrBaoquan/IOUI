@@ -4,6 +4,17 @@ import type { BlueprintEngine, BlueprintLogEntry } from './blueprint';
 import { storeToRefs } from 'pinia';
 import { useSimulatorStore } from './stores/simulatorStore';
 import type { IoKind } from './types';
+import MotionPlatformView from './components/MotionPlatformView.vue';
+import {
+  MOTION_ANALOG_INPUTS,
+  MOTION_CONTROL_OUTPUTS,
+  MOTION_EFFECT_OUTPUTS,
+  MOTION_MECH_STATUS_INPUTS,
+  MOTION_POSE_OUTPUTS,
+  MOTION_STATUS_INPUTS,
+  type MotionChannelSpec,
+} from './motionChannels';
+import { ruleConditionMatches, ruleTargetValue } from './rules';
 
 // Lazy-loaded blueprint runtime. The litegraph.js dependency is ~500 KB; by
 // importing on demand it stays out of the first paint bundle. The first
@@ -149,6 +160,14 @@ interface EncoderDragState {
   startValue: number;
 }
 
+type SceneScopeKind = 'shared' | 'preset' | 'instance';
+
+interface SceneScope {
+  kind: SceneScopeKind;
+  /** kind=preset 时为 preset 名；kind=instance 时为 device_index。 */
+  value?: string | number;
+}
+
 interface SimulatorScene {
   id: string;
   name: string;
@@ -158,7 +177,16 @@ interface SimulatorScene {
   scroll: { left: number; top: number };
   rules?: LinkageRule[];
   graph?: any;
+  /** 场景可见范围。缺省视为 shared（所有实例可见），兼容旧数据。 */
+  scope?: SceneScope;
   updatedAt: number;
+}
+
+/** 撤销/重做的工作区快照（不含蓝图图结构，蓝图由 LiteGraph 自行维护）。 */
+interface WorkspaceSnapshot {
+  signals: CustomSignal[];
+  positions: Record<string, SignalPosition>;
+  rules: LinkageRule[];
 }
 
 interface TraceSample {
@@ -404,6 +432,11 @@ function writeIoWithSource(kind: IoKind, channel: number, value: number, source:
   markIoSource(kind, channel, source, { prevValue, nextValue: value });
 }
 
+/** 所有面板的手动写入统一走这里，保证来源标记/变化高亮行为一致。 */
+function manualSetIo(kind: IoKind, channel: number, value: number): void {
+  writeIoWithSource(kind, channel, value, 'manual');
+}
+
 function signalSource(kind: IoKind, channel: number): boolean {
   return `${kind}:${channel}` in ioSourceMap.value;
 }
@@ -524,26 +557,20 @@ const effectsText = computed(() => {
   return active.length ? active.join(', ') : '全部关闭';
 });
 
-const motionAxes = computed(() => [
-  { label: '执行周期', name: 'duration_ms', channel: 0, unit: '毫秒', value: Number(ioDo.value[0] ?? 0), min: 0, max: 10000, step: 100 },
-  { label: '俯仰角', name: 'pitch', channel: 1, unit: '度', value: Number(ioDo.value[1] ?? 0), min: -1000, max: 1000, step: 10 },
-  { label: '偏航角', name: 'yaw', channel: 2, unit: '度', value: Number(ioDo.value[2] ?? 0), min: -1000, max: 1000, step: 10 },
-  { label: '横滚角', name: 'roll', channel: 3, unit: '度', value: Number(ioDo.value[3] ?? 0), min: -1000, max: 1000, step: 10 },
-  { label: 'X 向位移', name: 'x', channel: 4, unit: '毫米', value: Number(ioDo.value[4] ?? 0), min: -1000, max: 1000, step: 10 },
-  { label: 'Y 向位移', name: 'y', channel: 5, unit: '毫米', value: Number(ioDo.value[5] ?? 0), min: -1000, max: 1000, step: 10 },
-  { label: 'Z 向位移', name: 'z', channel: 6, unit: '毫米', value: Number(ioDo.value[6] ?? 0), min: -1000, max: 1000, step: 10 },
-  { label: '转台角度', name: 'angle', channel: 7, unit: '度', value: Number(ioDo.value[7] ?? 0), min: -1000, max: 1000, step: 10 },
-]);
+// 通道语义与三维视图约定统一来自 motionChannels.ts，此处只叠加运行时值。
+function withValue(spec: MotionChannelSpec, values: readonly number[]) {
+  return { ...spec, value: Number(values[spec.channel] ?? 0) };
+}
 
-const motionControls = computed(() => [
-  { label: '速度级别', name: 'speed_level', channel: 8, value: Number(ioDo.value[8] ?? 0), min: 0, max: 1000, step: 10 },
-  { label: '平台复位', name: 'reset', channel: 9, value: Number(ioDo.value[9] ?? 0), min: 0, max: 1, step: 1 },
-  { label: '急停', name: 'emergency_stop', channel: 10, value: Number(ioDo.value[10] ?? 0), min: 0, max: 1, step: 1 },
-  { label: '运动使能', name: 'motion_enable', channel: 11, value: Number(ioDo.value[11] ?? 0), min: 0, max: 1, step: 1 },
-]);
+const motionAxes = computed(() => MOTION_POSE_OUTPUTS.map(spec => withValue(spec, ioDo.value)));
+const motionControls = computed(() => MOTION_CONTROL_OUTPUTS.map(spec => withValue(spec, ioDo.value)));
+const motionEffects = computed(() => MOTION_EFFECT_OUTPUTS.map(spec => withValue(spec, ioDo.value)));
+const motionFeedback = computed(() => MOTION_STATUS_INPUTS.map(spec => withValue(spec, ioDi.value)));
+const motionMechanismFeedback = computed(() => MOTION_MECH_STATUS_INPUTS.map(spec => withValue(spec, ioDi.value)));
+const motionAnalogFeedback = computed(() => MOTION_ANALOG_INPUTS.map(spec => withValue(spec, ioAd.value)));
 
-const motionSliderControls = computed(() => motionControls.value.filter(control => control.max > 1));
-const motionToggleControls = computed(() => motionControls.value.filter(control => control.max <= 1));
+const motionSliderControls = computed(() => motionControls.value.filter(control => (control.max ?? 0) > 1));
+const motionToggleControls = computed(() => motionControls.value.filter(control => (control.max ?? 0) <= 1));
 const motionOutputSwitches = computed(() => [...motionToggleControls.value, ...motionEffects.value]);
 const mechanismCommandButtons = [
   { label: '压杆下压', command: 'lapbar_down', note: '约 3s 锁紧到位' },
@@ -556,61 +583,98 @@ const mechanismCommandButtons = [
   { label: '整机复位', command: 'reset', note: '恢复初始状态' },
 ] as const;
 
-const motionEffects = computed(() => [
-  { label: '喷水', name: 'water', channel: 16, value: Number(ioDo.value[16] ?? 0) },
-  { label: '飘雪', name: 'snow', channel: 17, value: Number(ioDo.value[17] ?? 0) },
-  { label: '风效', name: 'wind', channel: 18, value: Number(ioDo.value[18] ?? 0) },
-  { label: '烟雾', name: 'fog', channel: 19, value: Number(ioDo.value[19] ?? 0) },
-  { label: '热风', name: 'hot', channel: 20, value: Number(ioDo.value[20] ?? 0) },
-  { label: '闪电/爆闪', name: 'light', channel: 21, value: Number(ioDo.value[21] ?? 0) },
-  { label: '震动辅助', name: 'vibrate', channel: 22, value: Number(ioDo.value[22] ?? 0) },
-]);
+// 安全状态注入：告警/故障由插件维护为 DI[4]/DI[5]，用于验证宿主的降级与联锁分支。
+const safetyCommandButtons = [
+  { label: '注入告警', command: 'alarm_raise', note: 'DI[4] = 1' },
+  { label: '清除告警', command: 'alarm_clear', note: 'DI[4] = 0' },
+  { label: '注入故障', command: 'fault_raise', note: 'DI[5] = 1' },
+  { label: '清除故障', command: 'fault_clear', note: 'DI[5] = 0' },
+] as const;
 
-const motionFeedback = computed(() => [
-  { label: '系统就绪', name: 'system_ready', channel: 0, value: Number(ioDi.value[0] ?? 0), note: '可接受运动/特效命令' },
-  { label: '运动已使能', name: 'motion_enabled', channel: 1, value: Number(ioDi.value[1] ?? 0), note: '运动控制已启用' },
-  { label: '特效已使能', name: 'effect_enabled', channel: 2, value: Number(ioDi.value[2] ?? 0), note: '环境特效已启用' },
-  { label: '急停激活', name: 'emergency_active', channel: 3, value: Number(ioDi.value[3] ?? 0), note: '急停回路触发' },
-  { label: '存在告警', name: 'alarm_active', channel: 4, value: Number(ioDi.value[4] ?? 0), note: '当前存在告警' },
-  { label: '存在故障', name: 'fault_active', channel: 5, value: Number(ioDi.value[5] ?? 0), note: '当前存在故障' },
-  { label: '已回零', name: 'homed', channel: 6, value: Number(ioDi.value[6] ?? 0), note: '已复位到初始态' },
-  { label: '执行中', name: 'busy', channel: 7, value: Number(ioDi.value[7] ?? 0), note: '当前有动作正在执行' },
-]);
+const motionStateBadges = computed(() => {
+  const motion = snapshot.value?.motion;
+  if (!motion) return [] as Array<{ label: string; tone: string }>;
+  const badges: Array<{ label: string; tone: string }> = [];
+  badges.push(motion.enabled ? { label: '运动已使能', tone: 'ok' } : { label: '运动未使能', tone: 'warn' });
+  if (motion.emergency) badges.push({ label: '急停激活', tone: 'danger' });
+  if (motion.fault) badges.push({ label: '存在故障', tone: 'danger' });
+  else if (motion.alarm) badges.push({ label: '存在告警', tone: 'warn' });
+  return badges;
+});
 
-const motionMechanismFeedback = computed(() => [
-  { label: '安全带已锁止', name: 'seat_belt_locked', channel: 32, value: Number(ioDi.value[32] ?? 0) },
-  { label: '压杆已下压', name: 'lap_bar_down_done', channel: 33, value: Number(ioDi.value[33] ?? 0) },
-  { label: '压杆已抬起', name: 'lap_bar_up_done', channel: 34, value: Number(ioDi.value[34] ?? 0) },
-  { label: '门已全开', name: 'door_opened', channel: 35, value: Number(ioDi.value[35] ?? 0) },
-  { label: '门已全关', name: 'door_closed', channel: 36, value: Number(ioDi.value[36] ?? 0) },
-  { label: '门打开中', name: 'door_opening', channel: 37, value: Number(ioDi.value[37] ?? 0) },
-  { label: '门关闭中', name: 'door_closing', channel: 38, value: Number(ioDi.value[38] ?? 0) },
-  { label: '机构运动中', name: 'mech_moving', channel: 39, value: Number(ioDi.value[39] ?? 0) },
-  { label: '联锁满足', name: 'interlock_ok', channel: 46, value: Number(ioDi.value[46] ?? 0) },
-  { label: '小车在演示位', name: 'carrier_at_presentation', channel: 48, value: Number(ioDi.value[48] ?? 0) },
-  { label: '小车在初始位', name: 'carrier_at_parked', channel: 49, value: Number(ioDi.value[49] ?? 0) },
-  { label: '小车前进中', name: 'carrier_moving_to_presentation', channel: 50, value: Number(ioDi.value[50] ?? 0) },
-  { label: '小车回退中', name: 'carrier_moving_to_parked', channel: 51, value: Number(ioDi.value[51] ?? 0) },
-  { label: '小车保持中', name: 'carrier_holding', channel: 52, value: Number(ioDi.value[52] ?? 0) },
-]);
+// ---- 动感平台视图侧重：三维视图与数据面板之间的可调分栏 ----
+// 用户的关注重心会变：有时只盯机构动作（三维优先），有时只看状态/通道数据
+// （数据优先），有时两者并重。三个预设只是把分隔条放到常用位置，之后可自由
+// 拖动；比例持久化，下次打开保持。语义上「预设」是从比例反推出来的，所以拖动
+// 到某个区间时高亮会自动跟着走，不会出现「显示并重但实际偏了」的矛盾状态。
+const MOTION_SPLIT_KEY = 'simulator.motionSplit';
+const MOTION_SPLIT_MIN = 18;
+const MOTION_SPLIT_MAX = 82;
+const MOTION_SPLIT_DEFAULT = 52;
 
-const motionAnalogFeedback = computed(() => [
-  { label: '实际俯仰角', name: 'actual_pitch', channel: 0, unit: '度', value: Number(ioAd.value[0] ?? 0) },
-  { label: '实际偏航角', name: 'actual_yaw', channel: 1, unit: '度', value: Number(ioAd.value[1] ?? 0) },
-  { label: '实际横滚角', name: 'actual_roll', channel: 2, unit: '度', value: Number(ioAd.value[2] ?? 0) },
-  { label: '运动进度', name: 'motion_progress', channel: 8, unit: '%', value: Number(ioAd.value[8] ?? 0) },
-  { label: '运动错误码', name: 'motion_error_code', channel: 9, unit: 'int', value: Number(ioAd.value[9] ?? 0) },
-  { label: '门开合百分比', name: 'door_position_percent', channel: 16, unit: '%', value: Number(ioAd.value[16] ?? 0) },
-  { label: '门角度反馈', name: 'door_angle', channel: 17, unit: '度', value: Number(ioAd.value[17] ?? 0) },
-  { label: '压杆位置百分比', name: 'lap_bar_position_percent', channel: 18, unit: '%', value: Number(ioAd.value[18] ?? 0) },
-  { label: '小车位置百分比', name: 'carrier_position_percent', channel: 22, unit: '%', value: Number(ioAd.value[22] ?? 0) },
-]);
+function clampMotionSplit(value: number): number {
+  if (!Number.isFinite(value)) return MOTION_SPLIT_DEFAULT;
+  return Math.max(MOTION_SPLIT_MIN, Math.min(MOTION_SPLIT_MAX, Math.round(value)));
+}
+function readStoredMotionSplit(): number {
+  const raw = window.localStorage.getItem(MOTION_SPLIT_KEY);
+  return raw === null ? MOTION_SPLIT_DEFAULT : clampMotionSplit(Number(raw));
+}
+
+const motionSplit = ref<number>(readStoredMotionSplit());
+const motionSplitDragging = ref(false);
+const motionSplitEl = ref<HTMLElement | null>(null);
+let motionSplitPointerId: number | null = null;
+
+const motionFocus = computed<'view' | 'balanced' | 'data'>(() =>
+  motionSplit.value >= 62 ? 'view' : motionSplit.value <= 40 ? 'data' : 'balanced'
+);
+
+function setMotionSplit(next: number): void {
+  const clamped = clampMotionSplit(next);
+  if (clamped === motionSplit.value) return;
+  motionSplit.value = clamped;
+  window.localStorage.setItem(MOTION_SPLIT_KEY, String(clamped));
+}
+function setMotionFocus(mode: 'view' | 'balanced' | 'data'): void {
+  setMotionSplit(mode === 'view' ? 70 : mode === 'data' ? 30 : MOTION_SPLIT_DEFAULT);
+}
+function startMotionSplitDrag(event: PointerEvent): void {
+  if (!motionSplitEl.value) return;
+  motionSplitPointerId = event.pointerId;
+  motionSplitDragging.value = true;
+  try { (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId); } catch { /* ignore */ }
+  event.preventDefault();
+}
+function moveMotionSplitDrag(event: PointerEvent): void {
+  if (motionSplitPointerId === null || event.pointerId !== motionSplitPointerId) return;
+  const el = motionSplitEl.value;
+  if (!el) return;
+  const rect = el.getBoundingClientRect();
+  if (rect.width <= 0) return;
+  setMotionSplit(((event.clientX - rect.left) / rect.width) * 100);
+}
+function endMotionSplitDrag(event: PointerEvent): void {
+  if (motionSplitPointerId !== null && event.pointerId === motionSplitPointerId) {
+    try { (event.currentTarget as HTMLElement).releasePointerCapture(event.pointerId); } catch { /* ignore */ }
+    motionSplitPointerId = null;
+  }
+  motionSplitDragging.value = false;
+}
+function onMotionSplitKeydown(event: KeyboardEvent): void {
+  const step = event.shiftKey ? 8 : 3;
+  if (event.key === 'ArrowLeft') setMotionSplit(motionSplit.value - step);
+  else if (event.key === 'ArrowRight') setMotionSplit(motionSplit.value + step);
+  else if (event.key === 'Home') setMotionSplit(MOTION_SPLIT_MIN);
+  else if (event.key === 'End') setMotionSplit(MOTION_SPLIT_MAX);
+  else return;
+  event.preventDefault();
+}
 
 const standardMetrics = computed(() => [
-  { label: 'DO outputs', value: doCount.value },
-  { label: 'DI active', value: diOnCount.value },
-  { label: 'AD changed', value: adChangedCount.value },
-  { label: 'Custom signals', value: customSignals.value.length },
+  { label: 'DO 输出', value: doCount.value },
+  { label: 'DI 激活', value: diOnCount.value },
+  { label: 'AD 变化', value: adChangedCount.value },
 ]);
 
 const customCards = computed<SignalCardPlacement[]>(() => {
@@ -660,10 +724,19 @@ const rowMetrics = computed(() => {
 
 const customCanvasStyle = computed(() => {
   const columns = Math.max(CANVAS_COLUMNS, customCards.value.reduce((max, card) => Math.max(max, card.col + card.colSpan), 0) + 6);
+  // 网格随卡片步进对齐（并随 zoom 一起缩放），不再是无关的装饰底纹。
+  const stepX = GRID_CELL_WIDTH.value + CARD_GAP.value;
+  const stepY = GRID_CELL_HEIGHT.value + CARD_GAP.value;
   return {
     width: `${columns * GRID_CELL_WIDTH.value + Math.max(0, columns - 1) * CARD_GAP.value}px`,
     height: `${rowMetrics.value.contentHeight}px`,
     zoom: String(customZoom.value),
+    backgroundImage:
+      'linear-gradient(to right, rgba(31, 41, 51, 0.055) 1px, transparent 1px), linear-gradient(to bottom, rgba(31, 41, 51, 0.055) 1px, transparent 1px)',
+    backgroundSize: `${stepX}px ${stepY}px`,
+    // 负偏移：网格线要落在卡片步距的「间隙中央」。若用 +gap/2，线会落在
+    // 卡片内部 6px 处（被不透明卡片盖住），空白区看上去整体偏移 6px。
+    backgroundPosition: `${-CARD_GAP.value / 2}px ${-CARD_GAP.value / 2}px`,
   };
 });
 
@@ -1066,6 +1139,112 @@ function bootstrapScenes(): { list: SimulatorScene[]; active: string } {
   return { list: [scene], active: scene.id };
 }
 
+// ---------------------------------------------------------------------------
+// 场景作用域：让一个用户为不同预设/实例维护独立的画布集合。
+// 缺省 shared（所有实例可见），兼容旧数据。
+// ---------------------------------------------------------------------------
+const currentPreset = computed(() => snapshot.value?.preset ?? 'motion');
+
+function sceneScopeOf(scene: SimulatorScene): SceneScope {
+  return scene.scope ?? { kind: 'shared' };
+}
+
+function sceneMatchesScope(scene: SimulatorScene): boolean {
+  const scope = sceneScopeOf(scene);
+  if (scope.kind === 'preset') return scope.value === currentPreset.value;
+  if (scope.kind === 'instance') return Number(scope.value) === selectedIndex.value;
+  return true;
+}
+
+const visibleScenes = computed(() => {
+  const matched = scenes.value.filter(scene => scene.id === activeSceneId.value || sceneMatchesScope(scene));
+  return matched.length > 0 ? matched : scenes.value;
+});
+
+function sceneScopeLabel(scene: SimulatorScene): string {
+  const scope = sceneScopeOf(scene);
+  if (scope.kind === 'preset') return `预设 ${scope.value}`;
+  if (scope.kind === 'instance') return `实例 #${scope.value}`;
+  return '共享';
+}
+
+function selectSceneScopeFromEvent(event: Event): void {
+  const kind = (event.target as HTMLSelectElement).value as SceneScopeKind;
+  const target = scenes.value.find(scene => scene.id === activeSceneId.value);
+  if (!target) return;
+  target.scope = kind === 'shared'
+    ? { kind: 'shared' }
+    : { kind, value: kind === 'preset' ? currentPreset.value : selectedIndex.value };
+  schedulePersistScene();
+}
+
+const activeSceneScopeKind = computed<SceneScopeKind>(() => {
+  const scene = scenes.value.find(item => item.id === activeSceneId.value);
+  return scene ? sceneScopeOf(scene).kind : 'shared';
+});
+
+// 非本机访问提示：Android 真机调试页监听 0.0.0.0 且无鉴权，局域网内任何人可写 IO。
+const isRemoteAccess = computed(() => {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname;
+  return host !== '' && host !== '127.0.0.1' && host !== 'localhost' && host !== '::1';
+});
+
+// ---------------------------------------------------------------------------
+// 撤销/重做：覆盖自定义工作区（信号 + 布局 + 联动规则），不含蓝图图结构。
+// ---------------------------------------------------------------------------
+const HISTORY_LIMIT = 50;
+const undoStack = ref<WorkspaceSnapshot[]>([]);
+const redoStack = ref<WorkspaceSnapshot[]>([]);
+let suppressHistory = false;
+
+function snapshotWorkspace(): WorkspaceSnapshot {
+  return {
+    signals: customSignals.value.map(item => ({ ...item })),
+    positions: { ...customCardPositions.value },
+    rules: sceneRules.value.map(rule => ({ ...rule })),
+  };
+}
+
+/** 在离散编辑动作前调用，记录一步历史。 */
+function pushHistory(): void {
+  if (suppressHistory) return;
+  undoStack.value = [...undoStack.value, snapshotWorkspace()].slice(-HISTORY_LIMIT);
+  redoStack.value = [];
+}
+
+function restoreWorkspace(state: WorkspaceSnapshot): void {
+  suppressHistory = true;
+  customSignals.value = state.signals.map(item => ({ ...item }));
+  customCardPositions.value = { ...state.positions };
+  sceneRules.value = state.rules.map(rule => ({ ...rule }));
+  lastRuleResult = {};
+  selectedSignalIds.value = new Set();
+  window.requestAnimationFrame(() => {
+    suppressHistory = false;
+  });
+  schedulePersistScene();
+}
+
+function undo(): void {
+  if (undoStack.value.length === 0) return;
+  const previous = undoStack.value[undoStack.value.length - 1];
+  undoStack.value = undoStack.value.slice(0, -1);
+  redoStack.value = [...redoStack.value, snapshotWorkspace()].slice(-HISTORY_LIMIT);
+  restoreWorkspace(previous);
+}
+
+function redo(): void {
+  if (redoStack.value.length === 0) return;
+  const next = redoStack.value[redoStack.value.length - 1];
+  redoStack.value = redoStack.value.slice(0, -1);
+  undoStack.value = [...undoStack.value, snapshotWorkspace()].slice(-HISTORY_LIMIT);
+  restoreWorkspace(next);
+}
+
+const canUndo = computed(() => undoStack.value.length > 0);
+const canRedo = computed(() => redoStack.value.length > 0);
+
 function persistActiveScene(): void {
   const target = scenes.value.find(scene => scene.id === activeSceneId.value);
   if (!target) return;
@@ -1089,6 +1268,8 @@ function applyScene(sceneId: string): void {
   const target = scenes.value.find(scene => scene.id === sceneId);
   if (!target) return;
   suppressSceneSave = true;
+  undoStack.value = [];
+  redoStack.value = [];
   customSignals.value = target.signals.map(item => ({ ...item }));
   customCardPositions.value = { ...target.positions };
   customZoom.value = target.zoom;
@@ -1425,6 +1606,7 @@ function cardPlacement(signalId: string): SignalCardPlacement | undefined {
 }
 
 function startCardDrag(signalId: string, event: PointerEvent): void {
+  pushHistory();
   const card = cardPlacement(signalId);
   if (!card) return;
   if (!selectedSignalIds.value.has(signalId)) {
@@ -1684,6 +1866,7 @@ const marqueeRect = computed(() => {
 });
 
 function moveSelectionBy(deltaCol: number, deltaRow: number): void {
+  pushHistory();
   if (selectedSignalIds.value.size === 0) return;
   const next = { ...customCardPositions.value };
   for (const id of selectedSignalIds.value) {
@@ -1698,6 +1881,7 @@ function moveSelectionBy(deltaCol: number, deltaRow: number): void {
 }
 
 function deleteSelection(): void {
+  pushHistory();
   if (selectedSignalIds.value.size === 0) return;
   const ids = selectedSignalIds.value;
   customSignals.value = customSignals.value.filter(s => !ids.has(s.id));
@@ -1705,6 +1889,7 @@ function deleteSelection(): void {
 }
 
 function alignSelection(mode: 'left' | 'top' | 'distH' | 'distV'): void {
+  pushHistory();
   const ids = Array.from(selectedSignalIds.value);
   if (ids.length < 2) return;
   const placements = ids
@@ -1796,6 +1981,19 @@ function handleGlobalKeyDown(event: KeyboardEvent): void {
     return;
   }
   if (isFormElement) return;
+  if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+    const shortcut = event.key.toLowerCase();
+    if (shortcut === 'z') {
+      event.preventDefault();
+      if (event.shiftKey) redo(); else undo();
+      return;
+    }
+    if (shortcut === 'y') {
+      event.preventDefault();
+      redo();
+      return;
+    }
+  }
   if (activeDialog.value) return;
   if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'ArrowUp' || event.key === 'ArrowDown') {
     if (selectedSignalIds.value.size === 0) return;
@@ -2090,6 +2288,7 @@ const SIGNAL_TEMPLATES: SignalTemplate[] = [
 ];
 
 function applyTemplate(template: SignalTemplate): void {
+  pushHistory();
   const used = buildUsedCellSet();
   const tplWidth = Math.max(...template.signals.map(s => s.col)) + 2;
   const tplHeight = Math.max(...template.signals.map(s => s.row)) + 2;
@@ -2205,6 +2404,7 @@ function normalizedAxis(value: number, min: number, max: number): number {
 }
 
 function addSignalFromDraft(): void {
+  pushHistory();
   const editingId = editingSignalId.value;
   const payload = {
     name: signalDraft.name.trim() || channelLabel(signalDraft.kind, signalDraft.channel),
@@ -2262,15 +2462,18 @@ function openSignalCreator(): void {
 }
 
 function removeSignal(id: string): void {
+  pushHistory();
   customSignals.value = customSignals.value.filter(signal => signal.id !== id);
 }
 
 function clearCustomSignals(): void {
+  pushHistory();
   customSignals.value = [];
   customCardPositions.value = {};
 }
 
 function resetCustomSignals(): void {
+  pushHistory();
   const seed = defaultSeedScene();
   customSignals.value = seed.signals;
   customCardPositions.value = seed.positions;
@@ -2286,6 +2489,7 @@ async function readXmlFile(event: Event): Promise<void> {
 }
 
 function importIODeviceXml(): void {
+  pushHistory();
   const text = xmlImportText.value.trim();
   if (!text) {
     importMessage.value = '请先粘贴或选择 IODevice.xml。';
@@ -2392,20 +2596,13 @@ function evaluateRules(): void {
   for (const rule of sceneRules.value) {
     if (!rule.enabled) continue;
     const v = currentIoValue(rule.sourceKind, rule.sourceChannel);
-    let cond = false;
-    switch (rule.op) {
-      case '>=': cond = v >= rule.threshold; break;
-      case '<=': cond = v <= rule.threshold; break;
-      case '==': cond = v === rule.threshold; break;
-      case '!=': cond = v !== rule.threshold; break;
-    }
+    const cond = ruleConditionMatches(rule.op, v, rule.threshold);
     const prev = lastRuleResult[rule.id];
     if (prev === cond) continue;
     lastRuleResult[rule.id] = cond;
-    if (cond) {
-      writeIoWithSource(rule.targetKind, rule.targetChannel, rule.whenTrue, 'rule');
-    } else if (rule.whenFalse !== null) {
-      writeIoWithSource(rule.targetKind, rule.targetChannel, rule.whenFalse, 'rule');
+    const target = ruleTargetValue(rule, cond);
+    if (target !== null) {
+      writeIoWithSource(rule.targetKind, rule.targetChannel, target, 'rule');
     }
   }
 }
@@ -2452,6 +2649,7 @@ function defaultRuleDraft(): LinkageRule {
 }
 
 function addRuleFromDraft(): void {
+  pushHistory();
   if (sceneRules.value.length >= 32) return;
   const rule: LinkageRule = { ...ruleDraft, id: createId() };
   sceneRules.value = [...sceneRules.value, rule];
@@ -2459,11 +2657,13 @@ function addRuleFromDraft(): void {
 }
 
 function removeRule(id: string): void {
+  pushHistory();
   sceneRules.value = sceneRules.value.filter(r => r.id !== id);
   delete lastRuleResult[id];
 }
 
 function toggleRule(id: string): void {
+  pushHistory();
   sceneRules.value = sceneRules.value.map(r => r.id === id ? { ...r, enabled: !r.enabled } : r);
 }
 
@@ -2560,6 +2760,7 @@ function rebuildMotionPlatformScene(): void {
   loadBlueprintModule().then(mod => {
     const target = scenes.value.find(s => s.id === activeSceneId.value);
     if (!target) return;
+    pushHistory();
     suppressSceneSave = true;
     const seed = defaultSeedScene();
     customSignals.value = seed.signals;
@@ -2679,6 +2880,7 @@ onBeforeUnmount(() => {
             </select>
           </label>
           <span class="badge success" :title="`传输: ${transportLabel(transport)}`">{{ transportLabel(transport) }}</span>
+          <span v-if="isRemoteAccess" class="badge warn" title="当前通过局域网访问：调试服务无鉴权，请仅在受控网络中使用">非本机访问 · 无鉴权</span>
           <span class="status-pill" :title="status">{{ status }}</span>
           <button class="secondary-action" @click="store.refreshInstances">刷新</button>
         </div>
@@ -2690,29 +2892,40 @@ onBeforeUnmount(() => {
           <div class="scene-bar" aria-label="场景与操作">
             <label class="scene-label">场景</label>
             <select v-if="sceneRenameId !== activeSceneId" :value="activeSceneId" @change="selectSceneFromEvent" class="scene-select">
-              <option v-for="scene in scenes" :key="scene.id" :value="scene.id">{{ scene.name }}</option>
+              <option v-for="scene in visibleScenes" :key="scene.id" :value="scene.id">{{ scene.name }} · {{ sceneScopeLabel(scene) }}</option>
             </select>
             <input v-else v-model="sceneRenameValue" class="scene-rename" type="text" @keydown.enter="commitSceneRename" @keydown.escape="sceneRenameId = null" @blur="commitSceneRename" />
             <button class="mini-action" title="新建场景" @click="createScene">+</button>
             <button class="mini-action" title="复制当前场景" @click="duplicateScene">复制</button>
             <button class="mini-action" title="重命名当前场景" @click="startRenameScene">改名</button>
+            <label class="scene-scope" title="场景可见范围：共享 / 仅当前预设 / 仅当前实例">
+              <span>范围</span>
+              <select :value="activeSceneScopeKind" @change="selectSceneScopeFromEvent">
+                <option value="shared">共享</option>
+                <option value="preset">当前预设</option>
+                <option value="instance">当前实例</option>
+              </select>
+            </label>
             <span class="scene-divider">·</span>
-            <button class="mini-action" :class="{ active: sceneRules.length > 0 }" :title="`联动规则 (${sceneRules.length})`" @click="openRulesDialog">规则<span v-if="sceneRules.length" class="rule-count">{{ sceneRules.length }}</span></button>
-            <button class="mini-action record-btn" :class="{ active: recording }" :title="recording ? '停止录制' : '开始录制信号事件'" :disabled="replaying" @click="recording ? stopRecording() : startRecording()">{{ recording ? '■ 停' : '● 录' }}</button>
-            <button class="mini-action" :class="{ active: replaying }" :title="replaying ? '停止回放' : '回放最近一次录制'" :disabled="recording || recordedEvents.length === 0" @click="replaying ? stopReplay() : startReplay()">{{ replaying ? '■ 停' : '▶ 放' }}</button>
+            <button class="mini-action" :disabled="!canUndo" title="撤销 (Ctrl+Z)" @click="undo">↶</button>
+            <button class="mini-action" :disabled="!canRedo" title="重做 (Ctrl+Y)" @click="redo">↷</button>
+            <!-- 高级调试：规则 / 录制回放 / 导入导出 / 诊断收进单一入口，主工具栏只保留高频操作。 -->
             <div class="toolbar-menu">
-              <button class="mini-action" :class="{ active: sceneMoreMenuOpen }" title="更多场景操作" @click="toggleSceneMoreMenu">更多 ▾</button>
+              <button class="mini-action" :class="{ active: sceneMoreMenuOpen }" title="高级调试：规则 / 录制 / 导入导出 / 诊断" @click="toggleSceneMoreMenu">高级 ▾</button>
               <ul v-if="sceneMoreMenuOpen" class="toolbar-dropdown" role="menu">
-                <li role="menuitem"><button :disabled="scenes.length <= 1" @click="closeAllToolbarMenus(); deleteCurrentScene()">删除当前场景</button></li>
+                <li role="menuitem"><button :class="{ active: sceneRules.length > 0 }" @click="closeAllToolbarMenus(); openRulesDialog()">联动规则<span v-if="sceneRules.length" class="rule-count">{{ sceneRules.length }}</span></button></li>
+                <li role="menuitem"><button :class="{ active: recording }" :disabled="replaying" @click="recording ? stopRecording() : startRecording()">{{ recording ? '停止录制' : '开始录制信号事件' }}</button></li>
+                <li role="menuitem"><button :class="{ active: replaying }" :disabled="recording || recordedEvents.length === 0" @click="replaying ? stopReplay() : startReplay()">{{ replaying ? '停止回放' : '回放最近一次录制' }}</button></li>
+                <li role="menuitem"><button :disabled="recordedEvents.length === 0 || recording || replaying" @click="closeAllToolbarMenus(); exportRecordingCsv()">导出录制 CSV</button></li>
                 <li class="dropdown-sep"></li>
+                <li role="menuitem"><button @click="closeAllToolbarMenus(); activeDialog = 'templates'">模板库</button></li>
                 <li role="menuitem"><button @click="closeAllToolbarMenus(); exportActiveScene()">导出场景 JSON</button></li>
                 <li role="menuitem"><label class="dropdown-file-label">导入场景 JSON<input type="file" accept="application/json,.json" @change="closeAllToolbarMenus(); importSceneFromFile($event)" /></label></li>
-                <li role="menuitem"><button @click="closeAllToolbarMenus(); activeDialog = 'templates'">模板库</button></li>
                 <li class="dropdown-sep"></li>
-                <li role="menuitem"><button :disabled="recordedEvents.length === 0 || recording || replaying" @click="closeAllToolbarMenus(); exportRecordingCsv()">导出录制 CSV</button></li>
                 <li role="menuitem"><button :disabled="recordedEvents.length === 0 || recording || replaying" @click="closeAllToolbarMenus(); clearRecording()">清空录制</button></li>
-                <li class="dropdown-sep"></li>
                 <li role="menuitem"><button @click="closeAllToolbarMenus(); downloadDiagnostic()">导出诊断快照</button></li>
+                <li class="dropdown-sep"></li>
+                <li role="menuitem"><button :disabled="scenes.length <= 1" @click="closeAllToolbarMenus(); deleteCurrentScene()">删除当前场景</button></li>
               </ul>
             </div>
             <span v-if="selectedSignalIds.size > 0" class="scene-divider">·</span>
@@ -2861,7 +3074,7 @@ onBeforeUnmount(() => {
               <button class="collapse-title" @click="standardExpanded.di = !standardExpanded.di"><span>{{ standardExpanded.di ? '▾' : '▸' }}</span><h3>DI 输入</h3></button>
               <div class="standard-section-tools"><label>数量<select :value="standardCounts.di" @change="selectStandardCount('di', $event)"><option v-for="count in IO_COUNT_OPTIONS" :key="`di-count-${count}`" :value="count">{{ count }} 通道</option></select></label><label>偏移<input :value="standardOffsets.di" type="number" min="0" @change="setStandardOffset('di', $event)" /></label><b>{{ diOnCount }} 激活</b><button class="mini-action" @click="resetVisibleIo('di')">当前清零</button></div>
             </div>
-            <div v-if="standardExpanded.di" class="io-wrap button-wrap"><button v-for="item in visibleDi" :key="`di-${item.index}`" class="io-button" :class="{ active: item.value !== 0 }" @click="store.setIo('di', item.index, item.value === 0 ? 1 : 0)">{{ channelLabel('di', item.index) }}</button></div>
+            <div v-if="standardExpanded.di" class="io-wrap button-wrap"><button v-for="item in visibleDi" :key="`di-${item.index}`" class="io-button" :class="{ active: item.value !== 0 }" @click="manualSetIo('di', item.index, item.value === 0 ? 1 : 0)">{{ channelLabel('di', item.index) }}</button></div>
           </article>
           <article class="io-standard-section" :class="{ collapsed: !standardExpanded.ad }">
             <div class="standard-section-header">
@@ -2875,26 +3088,63 @@ onBeforeUnmount(() => {
               <button class="collapse-title" @click="standardExpanded.do = !standardExpanded.do"><span>{{ standardExpanded.do ? '▾' : '▸' }}</span><h3>DO 输出</h3></button>
               <div class="standard-section-tools"><label>数量<select :value="standardCounts.do" @change="selectStandardCount('do', $event)"><option v-for="count in IO_COUNT_OPTIONS" :key="`do-count-${count}`" :value="count">{{ count }} 通道</option></select></label><label>偏移<input :value="standardOffsets.do" type="number" min="0" @change="setStandardOffset('do', $event)" /></label><b>{{ ioDoOnCount }} 开启</b><button class="mini-action" @click="resetVisibleIo('do')">当前全关</button></div>
             </div>
-            <div v-if="standardExpanded.do" class="io-wrap button-wrap"><button v-for="item in visibleDo" :key="`do-${item.index}`" class="io-button" :class="{ active: item.value !== 0 }" @click="store.setIo('do', item.index, item.value === 0 ? 1 : 0)">{{ channelLabel('do', item.index) }}</button></div>
+            <div v-if="standardExpanded.do" class="io-wrap button-wrap"><button v-for="item in visibleDo" :key="`do-${item.index}`" class="io-button" :class="{ active: item.value !== 0 }" @click="manualSetIo('do', item.index, item.value === 0 ? 1 : 0)">{{ channelLabel('do', item.index) }}</button></div>
           </article>
         </section>
       </section>
 
       <section v-else class="motion-layout">
-        <section class="motion-grid">
-          <article class="io-panel axis-panel"><div class="panel-title-row"><div><span class="eyebrow">DO[0..7]</span><h3>核心姿态输出约定</h3></div></div><div class="motion-channel-list"><label v-for="axis in motionAxes" :key="axis.name" class="motion-channel"><span>{{ axis.label }} <b>{{ protocolLabel('do', axis.channel) }} / {{ channelLabel('do', axis.channel) }} · {{ axis.name }} · {{ axis.unit }}</b></span><input type="range" :min="axis.min" :max="axis.max" :step="axis.step" :value="axis.value" @input="store.setIo('do', axis.channel, parseInputEvent($event))" /><strong>{{ axis.value }}</strong></label></div></article>
-          <article class="io-panel effects-panel"><div class="panel-title-row"><div><span class="eyebrow">DO[8..22]</span><h3>控制与特效输出约定</h3></div><span class="badge warm">{{ effectsText }}</span></div><div class="motion-channel-list compact"><label v-for="control in motionSliderControls" :key="control.name" class="motion-channel"><span>{{ control.label }} <b>{{ protocolLabel('do', control.channel) }} / {{ channelLabel('do', control.channel) }}</b></span><input type="range" :min="control.min" :max="control.max" :step="control.step" :value="control.value" @input="store.setIo('do', control.channel, parseInputEvent($event))" /><strong>{{ control.value }}</strong></label><div class="motion-switch-grid"><button v-for="item in motionOutputSwitches" :key="item.name" class="state-switch" :class="{ on: item.value !== 0 }" @click="store.setIo('do', item.channel, item.value === 0 ? 1 : 0)"><span>{{ item.label }}</span><b>{{ channelLabel('do', item.channel) }}</b><strong>{{ binaryLabel(item.value) }}</strong></button></div></div></article>
-          <article class="io-panel data-panel"><div class="panel-title-row"><div><span class="eyebrow">Mechanism Commands</span><h3>机构动作命令</h3></div></div><div class="motion-switch-grid"><button v-for="item in mechanismCommandButtons" :key="item.command" class="state-switch" @click="store.sendCommand(item.command)"><span>{{ item.label }}</span><b>{{ item.command }}</b><strong>{{ item.note }}</strong></button></div></article>
+        <section class="motion-state-strip">
+          <span v-for="badge in motionStateBadges" :key="badge.label" class="motion-state-badge" :class="badge.tone">{{ badge.label }}</span>
+          <!-- 视图侧重：三维与数据的关注重心随时可切，也可直接拖中间的分隔条 -->
+          <div class="motion-view-controls">
+            <span class="motion-split-readout" :title="`三维视图占 ${motionSplit}%；拖动中间分隔条可自由调整，双击恢复并重`">三维 {{ motionSplit }}%</span>
+            <div class="layout-switch" role="group" aria-label="动感平台视图侧重">
+              <button type="button" :class="{ active: motionFocus === 'view' }" title="放大三维视图，专注机构动作" @click="setMotionFocus('view')">三维优先</button>
+              <button type="button" :class="{ active: motionFocus === 'balanced' }" title="三维视图与数据面板各占一半" @click="setMotionFocus('balanced')">并重</button>
+              <button type="button" :class="{ active: motionFocus === 'data' }" title="放大数据面板，专注状态与通道数据" @click="setMotionFocus('data')">数据优先</button>
+            </div>
+          </div>
+        </section>
+        <div ref="motionSplitEl" class="motion-split" :class="{ dragging: motionSplitDragging }" :style="{ '--motion-split': motionSplit + '%' }">
+          <section class="motion-pane motion-pane-view">
+            <article class="io-panel platform-panel"><div class="panel-title-row"><div><span class="eyebrow">3D</span><h3>平台姿态三维视图</h3></div></div><MotionPlatformView :io="snapshot?.io ?? null" :motion="snapshot?.motion ?? null" :capabilities="capabilities" /></article>
+          </section>
+          <div
+            class="motion-divider"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整三维视图与数据面板的宽度"
+            :aria-valuenow="motionSplit"
+            :aria-valuemin="18"
+            :aria-valuemax="82"
+            tabindex="0"
+            title="拖动调整宽度 · 双击恢复并重 · ←/→ 微调"
+            @pointerdown="startMotionSplitDrag"
+            @pointermove="moveMotionSplitDrag"
+            @pointerup="endMotionSplitDrag"
+            @pointercancel="endMotionSplitDrag"
+            @dblclick="setMotionSplit(52)"
+            @keydown="onMotionSplitKeydown"
+          ></div>
+          <section class="motion-pane motion-pane-data">
+            <section class="motion-grid">
+          <article class="io-panel axis-panel"><div class="panel-title-row"><div><span class="eyebrow">DO[0..7]</span><h3>核心姿态输出约定</h3></div></div><div class="motion-channel-list"><label v-for="axis in motionAxes" :key="axis.name" class="motion-channel"><span>{{ axis.label }} <b>{{ protocolLabel('do', axis.channel) }} / {{ channelLabel('do', axis.channel) }} · {{ axis.name }} · {{ axis.unit }}</b></span><input type="range" :min="axis.min" :max="axis.max" :step="axis.step" :value="axis.value" @input="manualSetIo('do', axis.channel, parseInputEvent($event))" /><strong>{{ axis.value }}</strong></label></div></article>
+          <article class="io-panel effects-panel"><div class="panel-title-row"><div><span class="eyebrow">DO[8..22]</span><h3>控制与特效输出约定</h3></div><span class="badge warm">{{ effectsText }}</span></div><div class="motion-channel-list compact"><label v-for="control in motionSliderControls" :key="control.name" class="motion-channel"><span>{{ control.label }} <b>{{ protocolLabel('do', control.channel) }} / {{ channelLabel('do', control.channel) }}</b></span><input type="range" :min="control.min" :max="control.max" :step="control.step" :value="control.value" @input="manualSetIo('do', control.channel, parseInputEvent($event))" /><strong>{{ control.value }}</strong></label><div class="motion-switch-grid"><button v-for="item in motionOutputSwitches" :key="item.name" class="state-switch" :class="{ on: item.value !== 0 }" @click="manualSetIo('do', item.channel, item.value === 0 ? 1 : 0)"><span>{{ item.label }}</span><b>{{ channelLabel('do', item.channel) }}</b><strong>{{ binaryLabel(item.value) }}</strong></button></div></div></article>
+          <article class="io-panel data-panel"><div class="panel-title-row"><div><span class="eyebrow">机构动作</span><h3>机构动作命令</h3></div></div><div class="motion-switch-grid"><button v-for="item in mechanismCommandButtons" :key="item.command" class="state-switch" @click="store.sendCommand(item.command)"><span>{{ item.label }}</span><b>{{ item.command }}</b><strong>{{ item.note }}</strong></button></div></article>
+          <article class="io-panel data-panel"><div class="panel-title-row"><div><span class="eyebrow">安全注入</span><h3>安全状态注入</h3></div></div><div class="motion-switch-grid"><button v-for="item in safetyCommandButtons" :key="item.command" class="state-switch" @click="store.sendCommand(item.command)"><span>{{ item.label }}</span><b>{{ item.command }}</b><strong>{{ item.note }}</strong></button></div></article>
           <article class="io-panel data-panel"><div class="panel-title-row"><div><span class="eyebrow">DI[0..15]</span><h3>基本 DI 信号约定</h3></div></div><div class="motion-switch-grid feedback-switches"><div v-for="item in motionFeedback" :key="item.name" class="state-switch readonly" :class="{ on: item.value !== 0 }"><span>{{ item.label }}</span><b>{{ channelLabel('di', item.channel) }}</b><strong>{{ binaryLabel(item.value) }}</strong></div></div></article>
           <article class="io-panel data-panel"><div class="panel-title-row"><div><span class="eyebrow">DI[32..46]</span><h3>机构状态 DI 约定</h3></div></div><div class="motion-switch-grid feedback-switches"><div v-for="item in motionMechanismFeedback" :key="item.name" class="state-switch readonly" :class="{ on: item.value !== 0 }"><span>{{ item.label }}</span><b>{{ channelLabel('di', item.channel) }}</b><strong>{{ binaryLabel(item.value) }}</strong></div></div></article>
-          <article class="io-panel data-panel"><div class="panel-title-row"><div><span class="eyebrow">AD 标准反馈</span><h3>过程量反馈约定</h3></div></div><div class="feedback-list"><div v-for="item in motionAnalogFeedback" :key="item.name" class="feedback-row wide"><span>{{ item.label }}</span><b>{{ channelLabel('ad', item.channel) }} · {{ item.name }} · {{ item.unit }}</b><strong>{{ item.value }}</strong></div></div><details><summary>当前快照</summary><pre>{{ dataJson }}</pre></details><details><summary>能力描述</summary><pre>{{ capabilitiesJson }}</pre></details></article>
-        </section>
+          <article class="io-panel data-panel"><div class="panel-title-row"><div><span class="eyebrow">AD 反馈</span><h3>过程量反馈约定</h3></div></div><div class="feedback-list"><div v-for="item in motionAnalogFeedback" :key="item.name" class="feedback-row wide"><span>{{ item.label }}</span><b>{{ channelLabel('ad', item.channel) }} · {{ item.name }} · {{ item.unit }}</b><strong>{{ item.value }}</strong></div></div><details><summary>当前快照</summary><pre>{{ dataJson }}</pre></details><details><summary>能力描述</summary><pre>{{ capabilitiesJson }}</pre></details></article>
+            </section>
+          </section>
+        </div>
       </section>
     </main>
 
     <div v-if="activeDialog" class="modal-backdrop" @click.self="activeDialog = null">
       <article v-if="activeDialog === 'builder'" class="modal-panel builder-panel">
-        <div class="panel-title-row"><div><span class="eyebrow">{{ editingSignalId ? 'Editor' : 'Builder' }}</span><h3>{{ editingSignalId ? '编辑信号' : '添加信号' }}</h3></div><button class="icon-action" @click="activeDialog = null">×</button></div>
+        <div class="panel-title-row"><div><span class="eyebrow">{{ editingSignalId ? '编辑' : '新建' }}</span><h3>{{ editingSignalId ? '编辑信号' : '添加信号' }}</h3></div><button class="icon-action" @click="activeDialog = null">×</button></div>
         <label>名称<input v-model="signalDraft.name" type="text" /></label>
         <label>分组<input v-model="signalDraft.group" type="text" /></label>
         <div class="builder-row">
@@ -2916,7 +3166,7 @@ onBeforeUnmount(() => {
       </article>
 
       <article v-else-if="activeDialog === 'templates'" class="modal-panel template-panel">
-        <div class="panel-title-row"><div><span class="eyebrow">Templates</span><h3>模板库</h3></div><button class="icon-action" @click="activeDialog = null">×</button></div>
+        <div class="panel-title-row"><div><span class="eyebrow">模板</span><h3>模板库</h3></div><button class="icon-action" @click="activeDialog = null">×</button></div>
         <p class="import-message">点击模板将信号追加到当前场景；通道与命名可在卡片菜单内进一步调整。</p>
         <div class="template-grid">
           <button v-for="tpl in SIGNAL_TEMPLATES" :key="tpl.id" class="template-card" @click="applyTemplate(tpl)">
@@ -2928,7 +3178,7 @@ onBeforeUnmount(() => {
       </article>
 
       <article v-else-if="activeDialog === 'rules'" class="modal-panel rules-panel">
-        <div class="panel-title-row"><div><span class="eyebrow">Linkage</span><h3>联动规则 ({{ sceneRules.length }} / 32)</h3></div><button class="icon-action" @click="activeDialog = null">×</button></div>
+        <div class="panel-title-row"><div><span class="eyebrow">联动</span><h3>联动规则 ({{ sceneRules.length }} / 32)</h3></div><button class="icon-action" @click="activeDialog = null">×</button></div>
         <p class="import-message">规则在前端实时评估：当源通道值满足条件时，将目标通道置为「真值」，否则置为「假值」。设置假值为 — 表示仅在条件成立时触发。</p>
         <div class="rule-builder">
           <label>源 <select v-model="ruleDraft.sourceKind"><option value="di">DI</option><option value="ad">AD</option><option value="do">DO</option></select></label>

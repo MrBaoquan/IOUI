@@ -7,10 +7,26 @@ export interface SimulatorIoSnapshot {
   ad: number[];
 }
 
+export interface SimulatorMotionSnapshot {
+  enabled: boolean;
+  emergency: boolean;
+  alarm: boolean;
+  fault: boolean;
+  pitch: number;
+  yaw: number;
+  roll: number;
+  x: number;
+  y: number;
+  z: number;
+  angle: number;
+  speed_level: number;
+}
+
 export interface SimulatorSnapshot {
   plugin_name: string;
   preset: string;
   io: SimulatorIoSnapshot;
+  motion?: SimulatorMotionSnapshot;
   door: {
     position_percent: number;
     angle: number;
