@@ -1040,8 +1040,12 @@ namespace
                      << "\"profile\":\"motion-platform-v1\","
                      << "\"euler_order\":\"YXZ\","
                      << "\"mm_per_unit\":" << context.config.mmPerUnit << ","
-                     << "\"angle_signs\":{\"pitch\":\"+抬头\",\"yaw\":\"+左转\",\"roll\":\"+右侧下沉\"},"
-                     << "\"offset_signs\":{\"x\":\"+向右\",\"y\":\"+向前\",\"z\":\"+上升\"},"
+                     // 注意: 这里用 \uXXXX ASCII 转义, 而不是直接写中文。
+                     // 插件源文件按代码页 936 编译时, 中文字面量会落成 GBK 字节 → 产出非法 UTF-8,
+                     // 宿主 nlohmann::json::parse 会抛 parse_error.316 并丢弃整个 capabilities 包
+                     // (曾导致量程/能力读取全线静默失败)。转义后输出纯 ASCII, 任何解析器都接受。
+                     << "\"angle_signs\":{\"pitch\":\"+\\u62AC\\u5934\",\"yaw\":\"+\\u5DE6\\u8F6C\",\"roll\":\"+\\u53F3\\u4FA7\\u4E0B\\u6C89\"},"
+                     << "\"offset_signs\":{\"x\":\"+\\u5411\\u53F3\",\"y\":\"+\\u5411\\u524D\",\"z\":\"+\\u4E0A\\u5347\"},"
                      << "\"travel\":{\"pitch_deg\":" << context.config.travelPitchDeg
                      << ",\"yaw_deg\":" << context.config.travelYawDeg
                      << ",\"roll_deg\":" << context.config.travelRollDeg
@@ -1072,7 +1076,10 @@ namespace
                      << "{\"channel\":\"OAxis_20\",\"min\":0,\"max\":1,\"unit\":\"bool\"},"
                      << "{\"channel\":\"OAxis_21\",\"min\":0,\"max\":1,\"unit\":\"bool\"},"
                      << "{\"channel\":\"OAxis_22\",\"min\":0,\"max\":1,\"unit\":\"bool\"}"
-                     << "],"
+                     // channel_range 是 motion 对象的最后一个成员 —— 这里不能有逗号,
+                     // 否则产生 "...}],}" (数组结束后的尾随逗号) → 非法 JSON,
+                     // 宿主 nlohmann::json::parse 直接抛 parse_error.101 丢弃整包。
+                     << "]"
                      << "},"
                      << "\"channels\":["
                      << "{\"name\":\"simulator.command\",\"direction\":\"host_to_plugin\",\"contentType\":\"text/plain\",\"mode\":\"command\"},"
