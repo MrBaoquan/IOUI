@@ -1077,6 +1077,11 @@ namespace
                      << ",\"angle_deg\":" << context.config.travelAngleDeg << "},"
                      << "\"leg\":{\"stroke_min_mm\":" << context.config.legStrokeMinMm << ",\"stroke_max_mm\":" << context.config.legStrokeMaxMm << "},"
                      << "\"pose_source\":\"command\","
+                     // 最大变化速率 (归一化单位/秒): 宿主在**实播路径**据此限速, 防止命令出过猛跳变。
+                     // 与 C++ MotionPlayer::SafetyGuard 的 maxRatePerSecond 同义 (默认 5.0),
+                     // 但那份只存在于没人调用的原生 Tick 里, 这里声明出来让实播路径真正执行。
+                     // 整 5.0 = 归一化全量程约 0.2 秒; 未声明该字段的宿主/插件行为不变。
+                     << "\"max_rate_per_second\":5.0,"
                      << "\"effect_confirm_ms\":" << context.config.effectConfirmMs << ","
                      << "\"channels\":{\"duration_ms\":0,\"pitch\":1,\"yaw\":2,\"roll\":3,\"x\":4,\"y\":5,\"z\":6,\"angle\":7,\"speed_level\":8,\"reset\":9,\"emergency_stop\":10,\"motion_enable\":11},"
                      // 通道工程量程：设备自己声明「归一化 0..1 映射到哪个工程量区间」，
