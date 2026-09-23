@@ -199,6 +199,10 @@ namespace
     struct DeviceContext
     {
         std::array<short, kDoCount> doStatus{};
+        // V2 高精度镜像: 与 doStatus 同步维护。
+        // SetDeviceDOF (float) 时它是权威值; SetDeviceDO (short, V1) 时由 doStatus 反向填充。
+        // 快照以 do_f 暴露, 供新消费方取无损失值; do 保持整型不变, 老消费方零影响。
+        std::array<float, kDoCount> doStatusF{};
         std::array<BYTE, kDiCount> diStatus{};
         std::array<short, kAdCount> adStatus{};
         std::array<short, kEffectCount> effectStatus{};      // 特效实际状态（DI/AD 反馈源）
@@ -947,6 +951,23 @@ namespace
         return arrayJson.str();
     }
 
+    // V2: float 数组序列化 (do_f)。默认 6 位有效数字, 足够表达 0.001 级的工程量。
+    std::string BuildFloatArrayJson(const float *values, size_t count)
+    {
+        std::ostringstream arrayJson;
+        arrayJson << "[";
+        for (size_t index = 0; index < count; ++index)
+        {
+            if (index > 0)
+            {
+                arrayJson << ",";
+            }
+            arrayJson << values[index];
+        }
+        arrayJson << "]";
+        return arrayJson.str();
+    }
+
     std::string BuildIoSnapshotJson(const DeviceContext &context)
     {
         std::ostringstream snapshot;
@@ -954,6 +975,7 @@ namespace
                  << ",\"di\":" << kDiCount
                  << ",\"ad\":" << kAdCount
                  << "},\"do\":" << BuildShortArrayJson(context.doStatus.data(), context.doStatus.size())
+                 << ",\"do_f\":" << BuildFloatArrayJson(context.doStatusF.data(), context.doStatusF.size())
                  << ",\"di\":" << BuildByteArrayJson(context.diStatus.data(), context.diStatus.size())
                  << ",\"ad\":" << BuildShortArrayJson(context.adStatus.data(), context.adStatus.size())
                  << "}";
@@ -2755,8 +2777,65 @@ IOUI_API int IOUI_CALL SetDeviceDO(uint8 deviceIndex, short *InDOStatus)
         {
             std::lock_guard<std::mutex> lock(context.mutex);
             events = ApplyDoStatusLocked(context, InDOStatus, kLegacyIoCount);
+            // V1 路径: 把整型值同步到高精度镜像, 保证 doStatusF 始终有效 (快照 do_f 与 do 一致)
+            for (size_t index = 0; index < kDoCount; ++index)
+            {
+                context.doStatusF[index] = static_cast<float>(context.doStatus[index]);
+            }
         }
         DispatchEvents(deviceIndex, context.channelBinding, events);
+        return 1; });
+}
+
+// V2: float 版 DO 写入 (工程量直达, 不经 short)。宿主通过 PDLLGetSymbol 探测本入口,
+// 老宿主不调用它, 新宿主优先用它; 老插件不导出它 → 宿主自动回落到 SetDeviceDO。
+// 语义: InDOStatus[i] 就是该通道的工程量 (deg / mm / %), 不再有 1 单位量化。
+IOUI_API int IOUI_CALL SetDeviceDOF(uint8 deviceIndex, float *InDOStatus)
+{
+    if (!InDOStatus)
+    {
+        return 0;
+    }
+
+    return WithContext(deviceIndex, [deviceIndex, InDOStatus](DeviceContext &context) -> int
+                       {
+        std::vector<PendingEvent> events;
+        {
+            std::lock_guard<std::mutex> lock(context.mutex);
+
+            // V2 权威值: 高精度落地
+            for (size_t index = 0; index < kDoCount; ++index)
+            {
+                context.doStatusF[index] = InDOStatus[index];
+            }
+
+            // 生成 V1 整型投影: 门/机构/特效/急停等既有业务逻辑与老消费方继续读 doStatus。
+            // 用四舍五入而非截断 —— 截断会让 18.99 变 18 (误差近 1 个单位) 且系统性偏向零。
+            std::array<short, kDoCount> projected{};
+            for (size_t index = 0; index < kDoCount; ++index)
+            {
+                const float value = InDOStatus[index];
+                projected[index] = static_cast<short>(value < 0.0f ? value - 0.5f : value + 0.5f);
+            }
+
+            events = ApplyDoStatusLocked(context, projected.data(), kLegacyIoCount);
+        }
+        DispatchEvents(deviceIndex, context.channelBinding, events);
+        return 1; });
+}
+
+// V2: float 版 DO 读回 (与 SetDeviceDOF 配对, 让宿主读回路径也无损失)。
+IOUI_API int IOUI_CALL GetDeviceDOF(uint8 deviceIndex, float *OutDOStatus)
+{
+    if (!OutDOStatus)
+    {
+        return 0;
+    }
+
+    return WithContext(deviceIndex, [OutDOStatus](DeviceContext &context) -> int
+                       {
+        std::lock_guard<std::mutex> lock(context.mutex);
+        std::memcpy(OutDOStatus, context.doStatusF.data(), kLegacyIoCount * sizeof(float));
         return 1; });
 }
 
