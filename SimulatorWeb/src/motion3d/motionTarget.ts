@@ -57,8 +57,11 @@ export function motionTargetFromSnapshot(
   }
 
   const useFeedback = options.poseSource === 'feedback';
-  const pose = useFeedback ? io.ad : io.do;
-  const angleSource = useFeedback ? io.ad : io.do;
+  // V2 精度: 非反馈模式优先用 do_f (浮点无损), 老插件未提供时回落 do (整型, 1 单位量化)。
+  // 反馈模式仍走 io.ad (插件未提供浮点 AD)。用长度判断而非仅判存在, 避免半截数组把姿态读成 0。
+  const floatPose = !useFeedback && io.do_f && io.do_f.length > 0 ? io.do_f : null;
+  const pose = floatPose ?? (useFeedback ? io.ad : io.do);
+  const angleSource = floatPose ?? (useFeedback ? io.ad : io.do);
 
   // 姿态：一律表达在基准（固定）坐标系里。协议 +x 向右、+y 向前、+z 上升。
   target.pitchDeg = channel(pose, useFeedback ? 'actual_pitch' : 'pitch');

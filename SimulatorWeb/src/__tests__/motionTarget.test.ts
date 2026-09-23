@@ -57,6 +57,44 @@ describe('motionTargetFromSnapshot', () => {
     expect(target.status.motionEnabled).toBe(false);
     expect(target.status.emergencyActive).toBe(true);
   });
+
+  // ---- ABI v2: do_f 浮点无损 (预览即所播) ----
+
+  it('do_f 存在时优先用浮点无损值，而不是整型投影', () => {
+    const io = emptyIo();
+    io.do[motionChannelOf('pitch')] = -12; // 整型投影 (已被量化)
+    io.do_f = new Array(256).fill(0);
+    io.do_f[motionChannelOf('pitch')] = -11.6; // 浮点无损
+    io.do_f[motionChannelOf('angle')] = 45.25;
+    const target = motionTargetFromSnapshot(io);
+    expect(target.pitchDeg).toBe(-11.6);
+    expect(target.angleDeg).toBe(45.25);
+  });
+
+  it('do_f 缺失时回落到整型 do (老插件兼容)', () => {
+    const io = emptyIo();
+    io.do[motionChannelOf('pitch')] = -12;
+    expect(io.do_f).toBeUndefined();
+    const target = motionTargetFromSnapshot(io);
+    expect(target.pitchDeg).toBe(-12);
+  });
+
+  it('do_f 为空数组时也回落 do (不把姿态读成 0)', () => {
+    const io = emptyIo();
+    io.do[motionChannelOf('pitch')] = 7;
+    io.do_f = [];
+    const target = motionTargetFromSnapshot(io);
+    expect(target.pitchDeg).toBe(7);
+  });
+
+  it('poseSource=feedback 时忽略 do_f，仍用 AD 反馈', () => {
+    const io = emptyIo();
+    io.do_f = new Array(256).fill(0);
+    io.do_f[motionChannelOf('pitch')] = -11.6;
+    io.ad[motionChannelOf('actual_pitch')] = 5;
+    const target = motionTargetFromSnapshot(io, { poseSource: 'feedback' });
+    expect(target.pitchDeg).toBe(5);
+  });
 });
 
 describe('基础信号控制类映射', () => {

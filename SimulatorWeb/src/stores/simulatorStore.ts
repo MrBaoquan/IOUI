@@ -70,11 +70,16 @@ export const useSimulatorStore = defineStore('simulator', () => {
     if (!current?.io || !Array.isArray(values)) return;
     const nextValues = [...values];
     nextValues[channel] = value;
+    // do_f 必须与 do 同步: 只改 do 会让三维预览继续用旧的浮点值, 从而忽略用户刚写入的命令 (ABI v2)。
+    // 快照不带 do_f 时 (老插件) 保持缺席, 不做无中生有。
+    const nextDoF = kind === 'do' && Array.isArray(current.io.do_f) ? [...current.io.do_f] : null;
+    if (nextDoF) nextDoF[channel] = value;
     snapshot.value = {
       ...current,
       io: {
         ...current.io,
         [kind]: nextValues,
+        ...(nextDoF ? { do_f: nextDoF } : {}),
       },
     };
   }
@@ -95,9 +100,15 @@ export const useSimulatorStore = defineStore('simulator', () => {
       do: [...(nextSnapshot.io.do ?? [])],
       di: [...(nextSnapshot.io.di ?? [])],
       ad: [...(nextSnapshot.io.ad ?? [])],
+      // do_f 必须与 do 同步: 乐观写入也要落到浮点数组, 否则三维预览会读到过期的浮点值,
+      // 从而忽略用户刚刚写入的命令 (预览与实际命令不一致)。
+      ...(nextSnapshot.io.do_f ? { do_f: [...nextSnapshot.io.do_f] } : {}),
     };
     for (const write of activeWrites) {
       nextIo[write.kind][write.channel] = write.value;
+      if (write.kind === 'do' && nextIo.do_f) {
+        nextIo.do_f[write.channel] = write.value;
+      }
     }
     return { ...nextSnapshot, io: nextIo };
   }

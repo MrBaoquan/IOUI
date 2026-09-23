@@ -3,6 +3,11 @@ export type IoKind = 'do' | 'di' | 'ad';
 export interface SimulatorIoSnapshot {
   counts: Record<IoKind, number>;
   do: number[];
+  /**
+   * DO 的浮点无损镜像（ABI v2）。插件实现 `SetDeviceDOF` 时提供，值就是工程量本身
+   * （deg / mm），不再有 1 单位量化；未提供时消费方应回落到 `do`。
+   */
+  do_f?: number[];
   di: number[];
   ad: number[];
 }
