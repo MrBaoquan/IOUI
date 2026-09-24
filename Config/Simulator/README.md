@@ -337,7 +337,27 @@ OAxis_16 = 0, 1, bool       ; 特效等二元通道
 - 客户端命令 `command`: `{ "type": "command", "name": "open|close|lapbar_down|lapbar_up|carrier_presentation|carrier_parked|carrier_hold|alarm_raise|alarm_clear|fault_raise|fault_clear|reset" }`
 - 命令名同时接受 snake_case / kebab-case（HTTP 路由会归一化），避免两条链路命名不一致
 
-前端源码位于 `IOUI/SimulatorWeb/`，技术路线为 `Vue 3 + TypeScript + Vite + Pinia`，构建产物直接发布到 `IOUI/Config/Simulator/web/`；Windows / Android 包装层统一采用 `Tauri 2` 脚手架，复用同一份 Web 前端。
+连接优先级为 `WebSocket → SSE → 轮询`。三者中任意一次降级后，前端都会**周期性重试 WebSocket 并自动升级回来**（不再停留在低刷新率的轮询）。因此宿主（IOStudio / 应用）重启后页面应自行恢复到实时连接，无需刷新页面；若发现长时间停在“轮询”，优先检查 `SimulatorWeb` 是否为新版本。
+
+### 构建与发布路径（重要）
+
+前端源码位于 `IOUI/SimulatorWeb/`，技术路线为 `Vue 3 + TypeScript + Vite + Pinia`；Windows / Android 包装层统一采用 `Tauri 2` 脚手架，复用同一份 Web 前端。
+
+前端 `npm run build`（`vite.config.ts` 的 `outDir`）产物落点是 `IOUI/Config/Simulator/web/`。但**插件运行时读取的不是这里**：
+
+- 插件静态根由 `GetWebRootPath()` 决定，即 `<插件运行时根>/Config/Simulator/web/`；`config.ini` 同在 `<插件运行时根>/Config/Simulator/`。
+- Windows 上 `SetPluginRuntimeRoot` 不生效（见 `IODevice/Source/Private/RawIO/ExternalIO.cpp` 的 `#if !IODEVICE_PLATFORM_WINDOWS`），插件默认用 **宿主 exe 所在目录**作为运行时根。
+- 因此实际读取的是 **`<宿主目录>/Config/Simulator/{config.ini,web/}`**；而插件 DLL 位于 `<宿主目录>/ExternalLibraries/`。
+
+在仓库内构建时，这两处由 `IOUI/Simulator/Source/release.cmd` 统一处理（Debug 拷到 `Binaries/<Platform>/Debug/ExternalLibraries/Config/Simulator/`，Release 拷到 `<宿主目录>/Config/Simulator/`）。推荐直接用：
+
+```bat
+rem 在 IOUI 根目录执行；Win64/Win32 + Debug/Release + 插件目录名
+IOUIENV.bat Win64 Debug Simulator
+```
+
+它会先 `npm run build`（`SimulatorWeb/node_modules` 存在时），再执行 `release.cmd` 拷贝 DLL 与 `Config/Simulator`。**手工 npm build 后务必确认是否也拷到了插件运行时目录**，否则页面会继续加载旧 bundle（表现为改动“没生效”）。
+
 
 ### 前端交互约定
 
