@@ -180,7 +180,7 @@ R = Ry(yaw+angle) · Rx(pitch) · Rz(-roll)   ← 欧拉序 YXZ，偏航在最�
 | `.motion` 内容 | **归一化 0..1**，中位 = `neutral_value`（float 默认 `0.5`，bool 默认 `0`） | 编辑器求值器按此 clamp；预置动作库（`embedded_presets` 的 `PresetChannel.scale`）也据此设计，目的是**一套内容可复用到行程不同的平台** |
 | 通道 ABI（`DO[1..7]`） | **工程量**（度 / 毫米） | 见 `docs/动感平台统一通道协议约定.md` §3.1，本插件严格按此实现 |
 
-换算发生在 **IOStudio 派发到设备的唯一收口点**（`NativeMotionPlaybackEngine.WriteToDevice`），
+换算发生在 **native 派发到设备的唯一收口点**（C++ `MotionPlayer::DispatchChannel`），
 解析优先级三级：
 
 | 优先级 | 来源 | 形式 | 用途 |
