@@ -358,6 +358,23 @@ IOUIENV.bat Win64 Debug Simulator
 
 它会先 `npm run build`（`SimulatorWeb/node_modules` 存在时），再执行 `release.cmd` 拷贝 DLL 与 `Config/Simulator`。**手工 npm build 后务必确认是否也拷到了插件运行时目录**，否则页面会继续加载旧 bundle（表现为改动“没生效”）。
 
+### 补充说明
+
+- **Debug / Release 的目标目录不同**（`Simulator/Source/release.cmd`）：
+  - Debug：`xcopy → <IOUI_SRC_PATH>ExternalLibraries\Config\Simulator\`，即 `IOUI/Binaries/<Platform>/Debug/ExternalLibraries/Config/Simulator/`，DLL 也拷到 `ExternalLibraries/`。
+  - Release：`xcopy → <IOUI_DST_PATH>Config\Simulator\`，即 `IOUI/<VERSION>/IOToolkit/binaries/<Platform>/Config/Simulator/`，DLL 拷到 `ExternalLibraries/`。
+- **两条读取路径不要混淆**：
+  - 开发运行（Debug，宿主 = IOStudio）：插件 DLL 从 `<宿主目录>/ExternalLibraries/` 加载（`RawIOFactory` 用 `GetExternalLibrariesDir()`），但静态资源与 `config.ini` 从 `<宿主目录>/Config/Simulator/` 读取——**DLL 在 ExternalLibraries，数据在 Config**，这是当前设计的“错位”，属已知现象。
+  - 交付运行（Release）：`IOUI/<VERSION>/IOToolkit/binaries/<Platform>/` 作为宿主目录，插件读该目录下的 `Config/Simulator/`，与 `release.cmd` 的 Release 分支一致。
+- **手工临时验证**（不经 `IOUIENV.bat`）时，最小正确动作是：
+  1. `npm --prefix IOUI/SimulatorWeb run build`（产物落到 `IOUI/Config/Simulator/web/`）；
+  2. 把 `IOUI/Config/Simulator/` 整体拷到 `<宿主目录>/Config/Simulator/`（Debug 宿主即 `IODevice/Binaries/<Platform>/Debug/`）。
+     只做第 1 步、或拷到 `ExternalLibraries/Config/Simulator/` 都不会被读取。
+- **验证是否加载到新前端**：打开 `http://127.0.0.1:<web_port>/`，`F12 → Network` 看 `assets/index-<hash>.js` 的 hash 是否与 `Config/Simulator/web/index.html` 内引用一致；页脚/状态栏的“实时/轮询”前缀可判断当前连接通道。
+- **连接通道判定**：状态显示 `实时` = WebSocket，`事件流` = SSE，`轮询` = HTTP 轮询。正常应稳定在 `实时`；若长期停在 `轮询`，先确认前端为最新版本，再查宿主是否持续重启/端口被占用。
+- **端口占用**：`web_port`（默认 18080）由 `config.ini` 控制；宿主重启时旧进程未完全退出会短时占用端口，表现为页面出现 `502`/连接失败，随后自动重连恢复，属预期。
+
+
 
 ### 前端交互约定
 

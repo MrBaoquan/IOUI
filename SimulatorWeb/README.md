@@ -29,6 +29,15 @@ Build output is written directly to `../Config/Simulator/web/`.
 >
 > It builds this frontend (when `node_modules` exists) and runs `Simulator/Source/release.cmd`, which copies the DLL and `Config/Simulator` to the correct runtime location.
 
+### Notes (Debug vs Release)
+
+- **Debug**: `release.cmd` copies to `<IOUI_SRC_PATH>ExternalLibraries\Config\Simulator\` (i.e. `IOUI/Binaries/<Platform>/Debug/ExternalLibraries/Config/Simulator/`), and the DLL goes to that same `ExternalLibraries/`.
+- **Release**: it copies to `<IOUI_DST_PATH>Config\Simulator\` (i.e. `IOUI/<VERSION>/IOToolkit/binaries/<Platform>/Config/Simulator/`), with the DLL in `ExternalLibraries/`.
+- **Two different read paths — do not confuse them.** Under the internal Debug layout the plugin DLL is loaded from `<host dir>/ExternalLibraries/`, but `config.ini` and static files are read from `<host dir>/Config/Simulator/`. So "DLL in ExternalLibraries, data in Config". For a Release/delivery host they live in one tree. (Observed with an IOStudio Debug host: served files came from `<host>/Config/Simulator/web/`, while the DLL sits in `<host>/ExternalLibraries/`.)
+- **Manual check without the helper**: run `npm run build`, then copy `IOUI/Config/Simulator/` to `<host dir>/Config/Simulator/`. Copying to `ExternalLibraries/Config/Simulator/` alone has no effect.
+- **Verify the served bundle**: open `http://127.0.0.1:<web_port>/`, and in DevTools → Network compare `assets/index-<hash>.js` with the reference inside `Config/Simulator/web/index.html`.
+- **Transport indicator**: the status shows `实时` (WebSocket), `事件流` (SSE) or `轮询` (HTTP polling). A healthy session stays on `实时`.
+
 ## Source Layout
 
 - `src/motionChannels.ts` — 动感平台通道语义、三维视图轴序/符号约定、行程上限的**兜底默认值**
