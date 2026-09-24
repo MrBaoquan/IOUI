@@ -85,6 +85,10 @@ namespace
     constexpr size_t kAdCount = 256;
     constexpr size_t kLegacyIoCount = 255;
     constexpr size_t kEffectCount = 7;
+
+    // 浏览器端 3D 的数据率上限 = 本推送间隔。50ms(20Hz) 会把 host 的逐帧派发(60Hz)
+    // 在 web 侧降采样成 20Hz, 动作因此一顿一顿。16ms ≈ 60Hz, 与派发对齐。
+    constexpr int kWebPushIntervalMs = 16;
     constexpr size_t kChannelDuration = 0;
     constexpr size_t kChannelPitch = 1;
     constexpr size_t kChannelYaw = 2;
@@ -1737,8 +1741,7 @@ namespace
         }
     }
 
-    void HandleWebSocketClient(SOCKET clientSocket, const std::string &request, uint8 deviceIndex)
-    {
+    void HandleWebSocketClient(SOCKET clientSocket, const std::string &request, uint8 deviceIndex)    {
         const std::string key = ExtractHttpHeader(request, "Sec-WebSocket-Key");
         const std::string acceptKey = BuildWebSocketAcceptKey(key);
         if (acceptKey.empty() || !SendAll(clientSocket, BuildWebSocketHandshakeResponse(acceptKey)))
@@ -1800,7 +1803,7 @@ namespace
                 lastSnapshot = snapshot;
             }
 
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            std::this_thread::sleep_for(std::chrono::milliseconds(kWebPushIntervalMs));
         }
 
         shutdown(clientSocket, SD_BOTH);
@@ -1863,7 +1866,7 @@ namespace
                 lastHeartbeatMs = NowSteadyMs();
             }
 
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            std::this_thread::sleep_for(std::chrono::milliseconds(kWebPushIntervalMs));
         }
 
         shutdown(clientSocket, SD_BOTH);
