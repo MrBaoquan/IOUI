@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { computed, ref } from 'vue';
+import { computed, ref, shallowRef } from 'vue';
 import { simulatorApi } from '../api/simulatorApi';
 import type { InstancesResponse, IoKind, SimulatorInstance, SimulatorSnapshot, SocketMessage } from '../types';
 
@@ -13,11 +13,12 @@ export const useSimulatorStore = defineStore('simulator', () => {
   const transport = ref<Transport>('offline');
   const status = ref('Idle');
   const activeIoTab = ref<IoKind>('do');
-  const socket = ref<WebSocket | null>(null);
-  const eventSource = ref<EventSource | null>(null);
+  const socket = shallowRef<WebSocket | null>(null);
+  const eventSource = shallowRef<EventSource | null>(null);
   let pollingHandle = 0;
   let instancePollingHandle = 0;
   let ioFlushHandle = 0;
+  let reconnectHandle = 0;
   const pendingIoWrites = new Map<string, { kind: IoKind; channel: number; value: number }>();
   const optimisticIoValues = new Map<string, { kind: IoKind; channel: number; value: number; expiresAt: number }>();
 
@@ -53,9 +54,8 @@ export const useSimulatorStore = defineStore('simulator', () => {
     capabilities.value = await simulatorApi.capabilities(selectedIndex.value);
   }
 
-  function stopRealtime(): void {
-    socket.value?.close();
-    socket.value = null;
+  // 只停兜底通道 (SSE / 轮询)，保留 WebSocket。
+  function stopFallbacks(): void {
     eventSource.value?.close();
     eventSource.value = null;
     if (pollingHandle) {
@@ -138,17 +138,38 @@ export const useSimulatorStore = defineStore('simulator', () => {
     ioFlushHandle = window.setTimeout(flushPendingIo, 24);
   }
 
+  // 断线后统一回退到轮询，并周期性尝试升级回 WebSocket。
+  // 若只回退不重试，一旦宿主重启后页面停在轮询，刷新率会从 ~60Hz 掉到 ~2Hz
+  // (表现为“一顿一顿”)，只能靠刷新页面恢复。这里保证任何回退都能自动升级回来。
+  function scheduleReconnect(): void {
+    if (reconnectHandle) return;
+    reconnectHandle = window.setTimeout(() => {
+      reconnectHandle = 0;
+      connectWebSocket();
+    }, 1500);
+  }
+
+  function clearReconnect(): void {
+    if (reconnectHandle) {
+      window.clearTimeout(reconnectHandle);
+      reconnectHandle = 0;
+    }
+  }
+
   function startPolling(): void {
-    stopRealtime();
     transport.value = 'polling';
-    pollingHandle = window.setInterval(async () => {
-      try {
-        snapshot.value = mergeOptimisticIo(await simulatorApi.snapshot(selectedIndex.value));
-        setStatus(`Polling ${new Date().toLocaleTimeString()}`);
-      } catch (error) {
-        setStatus(error instanceof Error ? error.message : String(error));
-      }
-    }, 500);
+    if (!pollingHandle) {
+      pollingHandle = window.setInterval(async () => {
+        try {
+          snapshot.value = mergeOptimisticIo(await simulatorApi.snapshot(selectedIndex.value));
+          setStatus(`轮询 ${new Date().toLocaleTimeString()}`);
+        } catch (error) {
+          setStatus(error instanceof Error ? error.message : String(error));
+        }
+      }, 400);
+    }
+    // 轮询只是兜底：无论调用多少次，都要保证升级回 WebSocket 的重试处于启用状态。
+    scheduleReconnect();
   }
 
   function connectSse(): void {
@@ -158,43 +179,68 @@ export const useSimulatorStore = defineStore('simulator', () => {
     transport.value = 'sse';
     source.addEventListener('snapshot', event => {
       snapshot.value = mergeOptimisticIo(JSON.parse((event as MessageEvent).data) as SimulatorSnapshot);
-      setStatus(`SSE ${new Date().toLocaleTimeString()}`);
+      setStatus(`事件流 ${new Date().toLocaleTimeString()}`);
     });
     source.addEventListener('capabilities', event => {
       capabilities.value = JSON.parse((event as MessageEvent).data) as unknown;
     });
+    source.onopen = () => {
+      clearReconnect();
+    };
     source.onerror = () => {
-      setStatus('SSE reconnecting');
+      // 忽略已被新连接替换掉的旧 source。
+      if (eventSource.value !== source) return;
+      eventSource.value?.close();
+      eventSource.value = null;
+      setStatus('事件流不可用，回退到轮询');
       startPolling();
     };
   }
 
   function connectWebSocket(): void {
-    stopRealtime();
+    clearReconnect();
+    socket.value?.close();
+    socket.value = null;
+    // 注意：不关闭兜底 (SSE/轮询)，直到新 WebSocket 真正连上，避免升级期间出现空档。
+    if (selectedIndex.value <= 0) {
+      transport.value = 'offline';
+      scheduleReconnect();
+      return;
+    }
+
     const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${protocol}://${window.location.host}/api/instances/${selectedIndex.value}/ws`);
     socket.value = ws;
     ws.onopen = () => {
+      stopFallbacks();
       transport.value = 'websocket';
-      setStatus(`WebSocket ${new Date().toLocaleTimeString()}`);
+      setStatus(`实时 ${new Date().toLocaleTimeString()}`);
+      clearReconnect();
     };
     ws.onmessage = event => {
       const message = JSON.parse(event.data) as SocketMessage;
       if (message.type === 'snapshot') {
         snapshot.value = mergeOptimisticIo(message.payload as SimulatorSnapshot);
-        setStatus(`Live ${new Date().toLocaleTimeString()}`);
+        setStatus(`实时 ${new Date().toLocaleTimeString()}`);
       } else if (message.type === 'capabilities') {
         capabilities.value = message.payload;
       }
     };
     ws.onerror = () => {
-      setStatus('WebSocket unavailable, using SSE');
-      connectSse();
+      // 统一交给 onclose 处理回退，避免 onerror/onclose 双触发。
+      try {
+        ws.close();
+      } catch {
+        /* ignore */
+      }
     };
     ws.onclose = () => {
-      if (transport.value === 'websocket') {
-        connectSse();
-      }
+      // 已被更新的连接替换时忽略。
+      if (socket.value !== ws) return;
+      socket.value = null;
+      setStatus('实时连接断开，回退到事件流');
+      connectSse();
+      scheduleReconnect();
     };
   }
 

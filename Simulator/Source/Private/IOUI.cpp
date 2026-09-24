@@ -1476,15 +1476,46 @@ namespace
     {
         const char *data = response.data();
         int remaining = static_cast<int>(response.size());
+        // WebSocket 客户端 socket 为非阻塞：对端读取较慢时 send 会返回
+        // WSAEWOULDBLOCK / EWOULDBLOCK。这属于背压而非断线，不能直接判失败，
+        // 否则页面稍一卡顿就会被服务端主动掐断 WebSocket，前端只能回退到轮询。
+        // 这里等待可写并重试，最多容忍 2s；超时才视为对端失联。
+        const long long deadlineMs = NowSteadyMs() + 2000;
         while (remaining > 0)
         {
             const int sent = send(clientSocket, data, remaining, 0);
-            if (sent <= 0)
+            if (sent > 0)
+            {
+                data += sent;
+                remaining -= sent;
+                continue;
+            }
+
+            bool wouldBlock = false;
+#if IOUI_PLATFORM_WINDOWS
+            wouldBlock = (sent == SOCKET_ERROR) && (WSAGetLastError() == WSAEWOULDBLOCK);
+#else
+            wouldBlock = (sent == SOCKET_ERROR) && LastSocketWouldBlock();
+#endif
+            if (!wouldBlock || NowSteadyMs() >= deadlineMs)
             {
                 return false;
             }
-            data += sent;
-            remaining -= sent;
+
+            fd_set writeSet;
+            FD_ZERO(&writeSet);
+            FD_SET(clientSocket, &writeSet);
+            timeval timeout = {};
+            timeout.tv_usec = 20000;
+#if IOUI_PLATFORM_WINDOWS
+            const int ready = select(0, nullptr, &writeSet, nullptr, &timeout);
+#else
+            const int ready = select(clientSocket + 1, nullptr, &writeSet, nullptr, &timeout);
+#endif
+            if (ready < 0)
+            {
+                return false;
+            }
         }
         return true;
     }
