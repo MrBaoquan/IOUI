@@ -1,0 +1,408 @@
+/** Copyright (c) 2018 Hefei And Technology Co.,Ltd
+ *  Author: MrBaoquan
+ *  CreateTime: 2026-06-03
+ *  Email: mrma617@gmail.com
+ */
+#include <stdlib.h>
+#include <vector>
+#include <map>
+#include <string>
+#include <cstring>
+#include <sstream>
+#include <algorithm>
+#include "IOUI.h"
+#include "IOUIChannelHelper.hpp"
+#include "YDLDevice.h"
+#include "Paths.hpp"
+
+#if IOUI_PLATFORM_ANDROID
+#include <android/log.h>
+#define MP_YDL_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "IOUI-MP-YDL", __VA_ARGS__)
+#define MP_YDL_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "IOUI-MP-YDL", __VA_ARGS__)
+#else
+#define MP_YDL_LOGI(...) OutputDebugStringA(__VA_ARGS__)
+#define MP_YDL_LOGE(...) OutputDebugStringA(__VA_ARGS__)
+#endif
+
+namespace dh = DevelopHelper;
+
+DeviceInfo devInfo;
+std::map<uint8, ioui::PluginChannelBinding> g_channelBindings;
+
+// ========== IOUI Interface ==========
+
+IOUI_API DeviceInfo* IOUI_CALL Initialize()
+{
+    devInfo.InputCount = 64;
+    devInfo.OutputCount = 64;
+    // AD 域必须非 0, 否则宿主 ExternalIO 会跳过 GetDeviceAD (if (axisCount > 0)),
+    // 使 AD[5] 成为永远读不到的死代码 (声明与实现/文档矛盾)。
+    // 统一协议把"平台姿态实际值域"定义为 AD[0..15], 这里按该块声明。
+    devInfo.AxisCount = 16;
+    return &devInfo;
+}
+
+IOUI_API int IOUI_CALL SetPluginRuntimeRoot(const char* runtimeRoot)
+{
+    if (!runtimeRoot || runtimeRoot[0] == '\0')
+        return 0;
+    dh::Paths::Instance().SetRuntimeRoot(runtimeRoot);
+    return 1;
+}
+
+IOUI_API int IOUI_CALL OpenDevice(uint8 deviceIndex)
+{
+    YDLDevice::Instance().InitDevice((int)deviceIndex);
+
+    // Auto-start heartbeat (1s interval)
+    YDLDevice::Instance().StartHeartbeat();
+
+    // Auto-send Ready to game platform
+    YDLDevice::Instance().SendGameState("Ready");
+
+    // Set up message callback to forward events via channel
+    YDLDevice::Instance().SetMessageCallback([deviceIndex](const std::string& cmd, const std::string& para) {
+        auto it = g_channelBindings.find(deviceIndex);
+        if (it == g_channelBindings.end())
+            return;
+
+        // 事件体自身必须是合法 JSON: cmd 需转义; para 若本身是 JSON 对象/数组则原样内嵌,
+        // 否则按字符串转义内嵌 (旧实现直接拼接引号, 遇到含 " 的 para 会产出非法 JSON)。
+        std::string paraJson;
+        if (para.empty())
+        {
+            paraJson = "null";
+        }
+        else
+        {
+            const char f = para.front();
+            if (f == '{' || f == '[')
+                paraJson = para;
+            else
+                paraJson = "\"" + YDLDevice::JsonEscape(para) + "\"";
+        }
+
+        std::string eventJson =
+            "{\"cmd\":\"" + YDLDevice::JsonEscape(cmd) + "\",\"para\":" + paraJson + "}";
+        it->second.DispatchEventJson(deviceIndex, cmd, eventJson);
+    });
+
+    return 1;
+}
+
+IOUI_API int IOUI_CALL CloseDevice(uint8 deviceIndex)
+{
+    YDLDevice::Instance().SetMessageCallback(nullptr);
+    YDLDevice::Instance().Exit();
+    g_channelBindings.erase(deviceIndex);
+    return 1;
+}
+
+// ========== Digital Output Control ==========
+// Standard motion-channel-v1 ABI:
+//   DO[6]   : z/heave → Cylinder HeightRatioList (0..1000 → 0.0..1.0)
+//   DO[16]  : water    → PlatformEffect Water
+//   DO[18]  : wind     → PlatformEffect Wind
+//   DO[20]  : hot      → PlatformEffect Hot
+//   DO[22]  : vibrate  → PlatformEffect RoadFeelShake
+//   DO[24]  : scent    → CustomMixEffect SmellOpen
+//   DO[48]  : shoot    → PlatformEffect Shoot  (hw_aux_1, 游戏动作)
+//   DO[49]  : action   → PlatformEffect Action  (hw_aux_2, 游戏动作)
+// Heartbeat: 自动 1s 间隔，无需 DO 控制
+
+static constexpr int CH_HEAVE   = 6;
+static constexpr int CH_WATER   = 16;
+static constexpr int CH_WIND    = 18;
+static constexpr int CH_HOT     = 20;
+static constexpr int CH_VIBRATE = 22;
+static constexpr int CH_SCENT   = 24;
+static constexpr int CH_SHOOT   = 48;  // hw_aux_1
+static constexpr int CH_ACTION  = 49;  // hw_aux_2
+
+// 环境特效通道 (环境特效域)
+static const char* envEffectNames[] = {
+    "Water",         // [0] CH_WATER
+    "Wind",          // [1] CH_WIND
+    "Hot",           // [2] CH_HOT
+    "RoadFeelShake", // [3] CH_VIBRATE
+};
+static constexpr int envEffectChannels[] = {
+    CH_WATER, CH_WIND, CH_HOT, CH_VIBRATE
+};
+static constexpr int ENV_EFFECT_COUNT = 4;
+
+// 游戏动作通道 (硬件扩展域)
+static const char* gameActionNames[] = {
+    "Shoot",   // [0] CH_SHOOT
+    "Action",  // [1] CH_ACTION
+};
+static constexpr int gameActionChannels[] = {
+    CH_SHOOT, CH_ACTION
+};
+static constexpr int GAME_ACTION_COUNT = 2;
+
+static short prevDO[64] = {};
+static short lastHeave = 0;
+
+IOUI_API int IOUI_CALL SetDeviceDO(uint8 deviceIndex, short* InDOStatus)
+{
+    // ---- 6. z/heave → Cylinder ----
+    if (InDOStatus[CH_HEAVE] != prevDO[CH_HEAVE])
+    {
+        float height = InDOStatus[CH_HEAVE] / 1000.0f;
+        if (height < 0.0f) height = 0.0f;
+        if (height > 1.0f) height = 1.0f;
+        std::vector<float> heights = { height };
+        YDLDevice::Instance().SendCylinder(heights);
+        lastHeave = InDOStatus[CH_HEAVE];  // 记录实际值供 AD[5] 回读
+    }
+
+    // ---- 环境特效通道 (环境特效域) ----
+    for (int i = 0; i < ENV_EFFECT_COUNT; ++i)
+    {
+        int ch = envEffectChannels[i];
+        if (InDOStatus[ch] != prevDO[ch])
+        {
+            bool isOpen = (InDOStatus[ch] != 0);
+            int intensity = isOpen ? std::abs(static_cast<int>(InDOStatus[ch])) : 0;
+            YDLDevice::Instance().SendPlatformEffect(envEffectNames[i], isOpen, intensity);
+        }
+    }
+
+    // ---- scent via CustomMixEffect ----
+    if (InDOStatus[CH_SCENT] != prevDO[CH_SCENT])
+    {
+        bool smellOpen = (InDOStatus[CH_SCENT] != 0);
+        // 只切香味; 风扇/水状态由 SendSmellEffect 自动带上, 避免被覆盖
+        YDLDevice::Instance().SendSmellEffect(smellOpen);
+    }
+
+    // ---- 游戏动作通道 (硬件扩展域) ----
+    for (int i = 0; i < GAME_ACTION_COUNT; ++i)
+    {
+        int ch = gameActionChannels[i];
+        if (InDOStatus[ch] != prevDO[ch])
+        {
+            bool isOpen = (InDOStatus[ch] != 0);
+            int intensity = isOpen ? std::abs(static_cast<int>(InDOStatus[ch])) : 0;
+            YDLDevice::Instance().SendPlatformEffect(gameActionNames[i], isOpen, intensity);
+        }
+    }
+
+    // save previous state
+    std::memcpy(prevDO, InDOStatus, sizeof(prevDO));
+
+    return 1;
+}
+
+IOUI_API int IOUI_CALL GetDeviceDO(uint8 deviceIndex, short* OutDOStatus)
+{
+    // DO readback: return last sent values
+    std::memcpy(OutDOStatus, prevDO, sizeof(short) * 64);
+    return 1;
+}
+
+// ========== Digital Input ==========
+// DI 独立开关量 (0/1):
+// 环境特效状态域 DI[16..31]:
+//   DI[16]: water_on, DI[18]: wind_on, DI[20]: hot_on, DI[22]: vibrate_on, DI[24]: scent_on
+// 硬件扩展状态域 DI[48..63]:
+//   DI[48]: shoot_on (hw_aux_1 状态回读)
+//   DI[49]: action_on (hw_aux_2 状态回读)
+//   DI[56]: key_Up, DI[57]: key_Down, DI[58]: key_Left, DI[59]: key_Right
+//   DI[60]: key_Front, DI[61]: key_Back, DI[62]: key_Fire, DI[63]: key_Skill
+
+IOUI_API int IOUI_CALL GetDeviceDI(uint8 deviceIndex, BYTE* OutDIStatus)
+{
+    // 环境特效状态回读
+    OutDIStatus[16] = (prevDO[16] != 0) ? 1 : 0; // water_on
+    OutDIStatus[18] = (prevDO[18] != 0) ? 1 : 0; // wind_on
+    OutDIStatus[20] = (prevDO[20] != 0) ? 1 : 0; // hot_on
+    OutDIStatus[22] = (prevDO[22] != 0) ? 1 : 0; // vibrate_on
+    OutDIStatus[24] = (prevDO[24] != 0) ? 1 : 0; // scent_on
+
+    // 游戏动作状态回读
+    OutDIStatus[48] = (prevDO[48] != 0) ? 1 : 0; // shoot_on
+    OutDIStatus[49] = (prevDO[49] != 0) ? 1 : 0; // action_on
+
+    // 按键 → 独立开关 (项目硬件扩展输入域)
+    unsigned int ks = YDLDevice::Instance().GetKeyState();
+    OutDIStatus[56] = (ks & (1U << 3)) ? 1 : 0;  // Up
+    OutDIStatus[57] = (ks & (1U << 4)) ? 1 : 0;  // Down
+    OutDIStatus[58] = (ks & (1U << 5)) ? 1 : 0;  // Left
+    OutDIStatus[59] = (ks & (1U << 6)) ? 1 : 0;  // Right
+    OutDIStatus[60] = (ks & (1U << 7)) ? 1 : 0;  // Front
+    OutDIStatus[61] = (ks & (1U << 8)) ? 1 : 0;  // Back
+    OutDIStatus[62] = (ks & (1U << 9)) ? 1 : 0;  // Fire
+    OutDIStatus[63] = (ks & (1U << 10)) ? 1 : 0; // Skill
+
+    return 1;
+}
+
+// ========== Analog Input ==========
+// 平台姿态实际值域 AD[0..15]:
+//   AD[5]: actual_z → 电缸高度反馈 (最后下发值，0..1000)
+
+IOUI_API int IOUI_CALL GetDeviceAD(uint8 deviceIndex, short* OutADStatus)
+{
+    OutADStatus[5] = lastHeave;  // actual_z
+    return 1;
+}
+
+// ========== Streaming Data (ABI required, return 0 — push model) ==========
+IOUI_API int IOUI_CALL RefreshStreamingData(uint8 deviceIndex, BYTE* Data, unsigned int Size)
+{
+    return 0;
+}
+
+// ========== Channel Interface ==========
+
+static std::string BuildCapabilitiesJson()
+{
+    return R"({
+  "plugin": "MP-YDL",
+  "version": 1,
+  "rpc": true,
+  "event": true,
+  "message": true,
+  "channels": [
+    { "name": "_capabilities", "direction": "bidirectional", "contentType": "application/json", "mode": "request" },
+    { "name": "_event", "direction": "plugin_to_host", "contentType": "application/json", "mode": "event" },
+    { "name": "_rpc.req", "direction": "host_to_plugin", "contentType": "application/json", "mode": "request" },
+    { "name": "_rpc.res", "direction": "plugin_to_host", "contentType": "application/json", "mode": "response" },
+    { "name": "ydl.effect", "direction": "host_to_plugin", "contentType": "application/json", "mode": "message" },
+    { "name": "ydl.cylinder", "direction": "host_to_plugin", "contentType": "application/json", "mode": "message" },
+    { "name": "ydl.state", "direction": "host_to_plugin", "contentType": "application/json", "mode": "message" },
+    { "name": "ydl.gamestate", "direction": "host_to_plugin", "contentType": "application/json", "mode": "message" },
+    { "name": "ydl.coin", "direction": "bidirectional", "contentType": "application/json", "mode": "event" }
+  ]
+})";
+}
+
+static std::string ExtractJsonStringField(const std::string& json, const char* fieldName)
+{
+    if (!fieldName) return std::string();
+
+    const std::string token = std::string("\"") + fieldName + "\"";
+    const auto fieldPos = json.find(token);
+    if (fieldPos == std::string::npos) return std::string();
+
+    const auto colonPos = json.find(':', fieldPos + token.size());
+    if (colonPos == std::string::npos) return std::string();
+
+    const auto firstQuote = json.find('"', colonPos + 1);
+    if (firstQuote == std::string::npos) return std::string();
+
+    const auto secondQuote = json.find('"', firstQuote + 1);
+    if (secondQuote == std::string::npos) return std::string();
+
+    return json.substr(firstQuote + 1, secondQuote - firstQuote - 1);
+}
+
+IOUI_API int IOUI_CALL WritePluginChannel(uint8 deviceIndex, const char* channelName, const BYTE* data, unsigned int size)
+{
+    auto it = g_channelBindings.find(deviceIndex);
+    if (it == g_channelBindings.end() || !channelName)
+        return 0;
+
+    std::string ch(channelName);
+
+    // Capabilities request
+    if (ch == ioui::ReservedChannels::Capabilities)
+    {
+        return it->second.DispatchText(deviceIndex, ioui::ReservedChannels::Capabilities, BuildCapabilitiesJson());
+    }
+
+    // RPC request
+    if (ch == ioui::ReservedChannels::RpcRequest)
+    {
+        const std::string request = ioui::BytesToString(data, size);
+        const std::string requestId = ExtractJsonStringField(request, "requestId");
+        const std::string topic = ExtractJsonStringField(request, "topic");
+
+        if (topic == "plugin.capabilities" || topic == "ydl.capabilities")
+        {
+            return it->second.DispatchRpcResponseJson(deviceIndex, requestId, true, BuildCapabilitiesJson());
+        }
+
+        if (topic == "ydl.state")
+        {
+            // Return current state
+            std::string stateJson = "{\"gameState\":\"" + YDLDevice::Instance().GetGameState()
+                + "\",\"keyState\":" + std::to_string(YDLDevice::Instance().GetKeyState())
+                + ",\"currentCoins\":" + std::to_string(YDLDevice::Instance().GetCurrentCoins())
+                + ",\"needCoins\":" + std::to_string(YDLDevice::Instance().GetNeedCoins()) + "}";
+            return it->second.DispatchRpcResponseJson(deviceIndex, requestId, true, stateJson);
+        }
+
+        if (!requestId.empty())
+        {
+            return it->second.DispatchRpcResponseJson(deviceIndex, requestId, false, std::string(), "unsupported_topic", "unsupported RPC topic");
+        }
+    }
+
+    // ydl.effect channel - send platform effect
+    if (ch == "ydl.effect")
+    {
+        const std::string request = ioui::BytesToString(data, size);
+        std::string effectType = ExtractJsonStringField(request, "effectType");
+        // Parse isOpen from JSON (simple approach)
+        bool isOpen = request.find("\"isOpen\":true") != std::string::npos;
+        int intensity = 0;
+        size_t intPos = request.find("\"intensity\":");
+        if (intPos != std::string::npos)
+        {
+            intensity = std::atoi(request.substr(intPos + 12).c_str());
+        }
+        YDLDevice::Instance().SendPlatformEffect(effectType, isOpen, intensity);
+        return 1;
+    }
+
+    // ydl.cylinder channel - send cylinder control
+    if (ch == "ydl.cylinder")
+    {
+        const std::string request = ioui::BytesToString(data, size);
+        // Parse HeightRatioList - simple manual parse
+        std::vector<float> heights;
+        size_t listPos = request.find("[");
+        size_t listEnd = request.find("]");
+        if (listPos != std::string::npos && listEnd != std::string::npos)
+        {
+            std::string listStr = request.substr(listPos + 1, listEnd - listPos - 1);
+            std::istringstream iss(listStr);
+            std::string token;
+            while (std::getline(iss, token, ','))
+            {
+                // Remove whitespace and quotes
+                token.erase(std::remove_if(token.begin(), token.end(), ::isspace), token.end());
+                token.erase(std::remove(token.begin(), token.end(), '"'), token.end());
+                if (!token.empty())
+                    heights.push_back(std::stof(token));
+            }
+        }
+        if (!heights.empty())
+            YDLDevice::Instance().SendCylinder(heights);
+        return 1;
+    }
+
+    // ydl.gamestate channel - send game state
+    if (ch == "ydl.gamestate")
+    {
+        const std::string request = ioui::BytesToString(data, size);
+        std::string state = ExtractJsonStringField(request, "state");
+        if (!state.empty())
+            YDLDevice::Instance().SendGameState(state);
+        return 1;
+    }
+
+    return 0;
+}
+
+IOUI_API int IOUI_CALL SetPluginChannelDispatcher(uint8 deviceIndex, void* dispatcher, void* userData)
+{
+    auto it = g_channelBindings.find(deviceIndex);
+    if (it == g_channelBindings.end())
+        return 0;
+
+    return it->second.SetDispatcher(reinterpret_cast<ioui::PluginChannelBinding::Dispatcher>(dispatcher), userData);
+}

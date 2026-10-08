@@ -1,0 +1,200 @@
+# MP-YDL 通道与协议约定
+
+版本: v1.0.0 | 日期: 2026-06-03 | 协议: motion-channel-v1
+
+## 平台概况
+
+影动力播控平台 (`gaming_motion_platform`)，面向体感游戏的动感座椅+特效控制。通过 UDP JSON 与游戏端双向通讯。
+
+- 本地端口: 30120 | 远程端口: 30121
+- 设备打开后自动发送 Ready 状态、自动维持 1s 心跳
+- 无安全约束装置、无门控、无载具转运
+
+## 输出通道 (DO)
+
+**环境特效域 (DO[16..31])**
+
+| 通道 | 名称 | YDL 协议 | 说明 |
+|---|---|---|---|
+| DO[6] | heave | `Cylinder HeightRatioList` | 电缸升降，值域 0..1000 → YDL 0.0..1.0 |
+| DO[16] | water | `PlatformEffect Water` | 喷水，非 0 即开 |
+| DO[18] | wind | `PlatformEffect Wind` | 风扇，非 0 即开 |
+| DO[20] | hot | `PlatformEffect Hot` | 热风，非 0 即开 |
+| DO[22] | vibrate | `PlatformEffect RoadFeelShake` | 震动，非 0 即开 |
+| DO[24] | scent | `CustomMixEffect SmellOpen` | 香味，非 0 即开 |
+
+**硬件交互扩展域 (DO[48..63])**
+
+| 通道 | 名称 | YDL 协议 | 说明 |
+|---|---|---|---|
+| DO[48] | shoot (hw_aux_1) | `PlatformEffect Shoot` | 射击/被击中动作反馈，非 0 即开 |
+| DO[49] | action (hw_aux_2) | `PlatformEffect Action` | 通用动作反馈 (Attacked/CustomActionEffect/Pose)，非 0 即开 |
+
+说明:
+- 所有通道均为边沿触发: 值变化时才发送指令，重复写入相同值不会重复发送。
+- 环境特效放在环境特效域，游戏动作放在硬件扩展域，符合统一协议分区约定。
+- DO[0..5]、DO[8..15]、DO[25..47]、DO[50..63] 为标准保留位，本插件暂不使用。
+
+## 输入通道 (DI)
+
+每个 DI 通道均为独立开关量 (0/1):
+
+**环境特效状态域 DI[16..31]**
+
+| 通道 | 名称 | 来源 | 说明 |
+|---|---|---|---|
+| DI[16] | water_on | DO 回读 | 喷水当前状态 |
+| DI[18] | wind_on | DO 回读 | 风扇当前状态 |
+| DI[20] | hot_on | DO 回读 | 热风当前状态 |
+| DI[22] | vibrate_on | DO 回读 | 震动当前状态 |
+| DI[24] | scent_on | DO 回读 | 香味当前状态 |
+
+**硬件扩展状态域 DI[48..63]**
+
+| 通道 | 名称 | 来源 | 说明 |
+|---|---|---|---|
+| DI[48] | shoot_on | DO 回读 | 射击反馈当前状态 |
+| DI[49] | action_on | DO 回读 | 动作反馈当前状态 |
+| DI[56] | key_Up | KeyState bit3 | 方向上 |
+| DI[57] | key_Down | KeyState bit4 | 方向下 |
+| DI[58] | key_Left | KeyState bit5 | 方向左 |
+| DI[59] | key_Right | KeyState bit6 | 方向右 |
+| DI[60] | key_Front | KeyState bit7 | 前进 |
+| DI[61] | key_Back | KeyState bit8 | 后退 |
+| DI[62] | key_Fire | KeyState bit9 | 射击 |
+| DI[63] | key_Skill | KeyState bit10 | 技能 |
+
+说明:
+- DI[0..15] 为安全与运行态域 (system_ready/emergency_active 等)，本插件暂不使用。
+- 按键放在 DI[56..63] 项目硬件扩展输入域，不占用安全状态位。
+
+## 模拟量通道 (AD)
+
+**平台姿态实际值域 AD[0..15]**
+
+| 通道 | 名称 | 单位 | 说明 |
+|---|---|---|---|
+| AD[5] | actual_z | 0..1000 | 电缸高度反馈值 (最后下发的指令值) |
+
+## PluginChannel 扩展
+
+| 通道 | 方向 | 用途 |
+|---|---|---|
+| `_capabilities` | 双向 | 能力声明查询 |
+| `_event` | 插件→宿主 | YDL 消息事件转发 (push 模型) |
+| `_rpc.req` / `_rpc.res` | 双向 | RPC 请求/响应 |
+| `ydl.gamestate` | 宿主→插件 | 发送游戏状态 |
+| `ydl.cylinder` | 宿主→插件 | 发送电缸控制 (JSON: `{HeightRatioList:[...]}`) |
+| `ydl.effect` | 宿主→插件 | 发送特效 (JSON: `{effectType:"Wind", isOpen:true}`) |
+| `ydl.coin` | 双向 | 投币续玩信息 (JSON: `{NeedCoins:N, CurrentCoins:N}`) |
+
+## 自动行为
+
+| 行为 | 触发时机 | 说明 |
+|---|---|---|
+| 就绪通知 | `OpenDevice` 成功后 | 自动发送 `GameState=Ready` 向游戏端声明已就绪 |
+| 心跳 | 设备打开期间 | 自动 1s 间隔发送 `Heart`，无需 DO 控制 |
+| 事件推送 | 收到游戏端消息 | 后台接收线程解析后立即通过 `_event` 通道推送给宿主 (push 模型) |
+
+## 游戏状态机
+
+```
+NULL → Opening → Idle → Prepare → Ready → Playing ↔ Pause
+                                                ↓
+                                            GameOver → Idle / GameClose
+```
+
+## 币数与续玩
+
+- 游戏端发送 `ContinueGameRequest` 时，插件通过 `_event` 通知宿主
+- 宿主通过 `ydl.coin` 通道或直接调用 `SendContinueGameCoinInfo` 回复币数
+- 游戏端发送 `ContinueGameStart` 后恢复游戏
+
+## IODevice 集成
+
+### 加载链路
+
+```
+IOStudio (C#)
+  → IORoot.SetConfig("Config/IODevice.xml").Load()
+    → IOApplication::DyLoad() [C++]
+      → UInputSettings::Initialize() ← 解析 XML
+        → RawIOFactory::CreateRawInput()
+          → ExternalIO(IOUIDLL) ← LoadLibraryA("IOUI-Win64-MP-YDL.dll")
+            → Initialize() → OpenDevice()
+            → 每帧: GetDeviceDI / GetDeviceAD / SetDeviceDO / RefreshStreamingData
+```
+
+### IODevice.xml 配置
+
+```xml
+<Device Name="YDL-0" Type="External" DllName="MP-YDL" Index="0">
+  <OAction Name="Water"  Label="喷水"><Key Name="OAxis_16"/></OAction>
+  <OAction Name="Wind"   Label="风扇"><Key Name="OAxis_18"/></OAction>
+  <OAction Name="Hot"    Label="热风"><Key Name="OAxis_20"/></OAction>
+  <OAction Name="Vibrate" Label="震动"><Key Name="OAxis_22"/></OAction>
+  <OAction Name="Scent"  Label="香味"><Key Name="OAxis_24"/></OAction>
+  <OAction Name="Shoot"  Label="射击"><Key Name="OAxis_48"/></OAction>
+  <OAction Name="Action" Label="动作"><Key Name="OAxis_49"/></OAction>
+  <OAction Name="Heave"  Label="电缸"><Key Name="OAxis_6"/></OAction>
+</Device>
+```
+
+- `DllName="MP-YDL"` → 加载 `IOUI-Win64-MP-YDL.dll`
+- `Index="0"` → 传给插件的 `deviceIndex` 参数
+- `OAction` → IOStudio 中展示的输出动作语义名
+
+### IOUI 插件接口契约 (extern "C")
+
+| 函数 | 必需 | 说明 |
+|------|------|------|
+| `Initialize()` → DeviceInfo* | 是 | 返回 InputCount/OutputCount/AxisCount |
+| `OpenDevice(uint8 idx)` → int | 是 | 打开设备，返回 1 成功 |
+| `CloseDevice(uint8 idx)` → int | 是 | 关闭设备 |
+| `SetDeviceDO(uint8 idx, short*)` → int | 是 | 每帧调用，设置数字输出 |
+| `GetDeviceDO(uint8 idx, short*)` → int | 是 | 每帧调用，读取输出回显 |
+| `GetDeviceDI(uint8 idx, BYTE*)` → int | 是 | 每帧调用，读取数字输入 |
+| `GetDeviceAD(uint8 idx, short*)` → int | 是 | 每帧调用，读取模拟量 |
+| `RefreshStreamingData(...)` → int | 是 | 每帧调用，不用返回 0 |
+| `WritePluginChannel(...)` → int | 否 | 宿主→插件 通道写入 |
+| `SetPluginChannelDispatcher(...)` → int | 否 | 注册插件→宿主 事件回调 |
+
+### 部署步骤
+
+1. MSBuild: `IOUI.sln /t:MP-YDL /p:Configuration=Debug /p:Platform=x64`
+2. 复制 DLL: `IOUI/Binaries/Win64/Debug/IOUI-Win64-MP-YDL.dll` → `IODevice/Binaries/Win64/Debug/ExternalLibraries/`
+3. 复制 Config: `IOUI/Config/MP-YDL/` → `IODevice/Binaries/Win64/Debug/ExternalLibraries/Config/MP-YDL/`
+4. 复制 IODevice.xml: `IODevice/Config/IODevice.xml` → `IODevice/Binaries/Win64/Debug/Config/`
+
+## 文件清单
+
+| 文件 | 说明 |
+|---|---|
+| `config.xml` | UDP 连接配置 (ip/port/localPort) |
+| `docs/MP-YDL-Protocol.md` | 本文档 |
+| `影动力协议文档.md` | 影动力原始协议 (Markdown) |
+| `影动力播控平台标准协议V1.0.09.pdf` | 影动力原始协议 (PDF) |
+
+## 修复记录 (2026-10-08, 协议接入审查后)
+
+审查方法与验收测试见 `IODevice/docs/MP-YDL接入审查.md`；
+链路验收用例 `IODevice/scripts/e2e/test_ydl_link.py`（抓真实 UDP 报文断言）。
+
+| 问题 | 修复 |
+|---|---|
+| `Para` 未做 JSON 转义，实测 **97% 报文非法**，游戏端必然解析失败 | `BuildNetMsgJson` 对 `Cmd`/`Para` 做 JSON 字符串转义（新增 `JsonEscape`/`JsonUnescape`）。实测修复后 **0 条非法** |
+| 接收侧按“未转义”解析 `Para`，与协议相反（只修发送会造成收发不对称） | `HandleReceivedMessage` 先**反转义**再解析；字段提取容忍空白、可选引号，并新增 `GameState` 状态更新 |
+| 配置缺失/结构不符时空指针崩溃 | `InitDevice` 逐级判空，失败返回 0 |
+| 配置错误时 `MessageBoxA` + `exit(-1)` **杀掉整个宿主** | 改为写日志并返回 0，由宿主决定是否禁用设备 |
+| `bind` 错误码被忽略，端口占用静默失败 | 检查 `ec` 并明确告警（`localPort ... BIND FAILED`） |
+| 电缸按“值变化即发”，实测 **22ms/条（≈45Hz）**，协议建议 50ms | 新增 `CylinderLoop` 节流线程：只保留最新目标值，按 ≥50ms 间隔且值有变化才发。实测 **54.8ms** |
+| `Intensity` 直接下发宿主归一化值（实测 `Intensity:1`），协议规定 0-100 | 开关型用法**不再发送** `Intensity`；仅在携带 >1 工程量时按 1..100 下发 |
+| 香味走 `CustomMixEffect` 时把 `FanStrength/WaterOpen` 写死为 0/false，会误关已开的风扇/水 | 新增 `SendSmellEffect`，自动带上当前风扇/水状态 |
+| `AxisCount = 0` 但实现了 `GetDeviceAD` → 宿主 `if (axisCount > 0)` 跳过，`AD[5]` 成死代码（且与本文档矛盾） | `Initialize()` 改为 `AxisCount = 16`（统一协议的“平台姿态实际值域 AD[0..15]”），`AD[5]` 现在可被宿主读取 |
+| 发送失败静默 | `SendToRemote` 检查 `ec` 并记录失败原因 |
+
+> 仍待与原厂确认：`localPort=30120`（协议中播控端端口）却发送“游戏端→播控端”方向的
+> `PlatformEffect`/`Cylinder`，端口角色与命令方向不一致（见审查文档 P1-4）。
+
+> 反馈仍是**指令回读**（`DI`/`AD` 取自 `prevDO`），因为原厂协议未提供平台状态查询能力；
+> 已在文档中标注为“指令回显，非真实测量”，并保留 `DI[0..15]` 安全状态域待硬件支持。
