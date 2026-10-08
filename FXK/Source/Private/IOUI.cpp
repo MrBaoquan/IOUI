@@ -25,6 +25,7 @@
 
 #include "IOUI.h"
 #include "IOUIChannelHelper.hpp"
+#include "IOUILog.hpp"
 #include "Paths.hpp"
 #include "Util.hpp"
 
@@ -281,6 +282,7 @@ namespace
         SOCKET socketHandle = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         if (socketHandle == INVALID_SOCKET)
         {
+            IOUI_LOGE("FXK send: socket() failed, WSA=%d", WSAGetLastError());
             return 0;
         }
 
@@ -291,6 +293,16 @@ namespace
             0,
             reinterpret_cast<const sockaddr*>(&remote),
             sizeof(remote));
+
+        if (sent == SOCKET_ERROR)
+        {
+            // 发送失败必须可见, 否则表现为"编排在跑但设备没反应"
+            char ip[64] = {0};
+            inet_ntop(AF_INET, &remote.sin_addr, ip, sizeof(ip));
+            IOUI_LOGE("FXK send -> %s:%u failed, WSA=%d, payload=%.120s",
+                      ip, static_cast<unsigned>(ntohs(remote.sin_port)),
+                      WSAGetLastError(), payload.c_str());
+        }
 
         closesocket(socketHandle);
         return sent == SOCKET_ERROR ? 0 : 1;
@@ -529,9 +541,14 @@ namespace
 
 IOUI_API DeviceInfo* __stdcall Initialize()
 {
+    // 统一插件日志: 落点 <DLL目录>/Logs/FXK.log, 级别可用 IOUI_LOG_LEVEL 现场调整
+    IOUI::Log::Init("FXK");
+
     g_deviceInfo.InputCount = static_cast<BYTE>(kDiCount);
     g_deviceInfo.OutputCount = static_cast<BYTE>(kDoCount);
     g_deviceInfo.AxisCount = static_cast<BYTE>(kAdCount);
+    IOUI_LOGI("FXK Initialize: DI=%d DO=%d AD=%d (motion-channel-v1)",
+              static_cast<int>(kDiCount), static_cast<int>(kDoCount), static_cast<int>(kAdCount));
     return &g_deviceInfo;
 }
 
@@ -889,5 +906,7 @@ IOUI_API int __stdcall SetPluginChannelDispatcher(uint8 deviceIndex, void* dispa
 
     DeviceContext& context = it->second;
     std::lock_guard<std::mutex> lock(context.mutex);
-    return context.channelBinding.SetDispatcher(dispatcher, userData);
+    // dispatcher 由宿主以 void* 传入 (跨 DLL ABI), 需按函数指针类型还原。
+    return context.channelBinding.SetDispatcher(
+        reinterpret_cast<ioui::PluginChannelBinding::Dispatcher>(dispatcher), userData);
 }

@@ -12,18 +12,16 @@
 #include <algorithm>
 #include "IOUI.h"
 #include "IOUIChannelHelper.hpp"
+// 注意顺序: YDLDevice.h 依赖 boost/asio (需要新版 winsock2.h),
+// 必须排在会拉入 <windows.h> (进而旧 winsock.h) 的头之前。
 #include "YDLDevice.h"
+#include "IOUILog.hpp"
 #include "Paths.hpp"
 
-#if IOUI_PLATFORM_ANDROID
-#include <android/log.h>
-#define MP_YDL_LOGI(...) do { char _b[512]; snprintf(_b, sizeof(_b), __VA_ARGS__); __android_log_print(ANDROID_LOG_INFO, "IOUI-MP-YDL", "%s", _b); } while(0)
-#define MP_YDL_LOGE(...) do { char _b[512]; snprintf(_b, sizeof(_b), __VA_ARGS__); __android_log_print(ANDROID_LOG_ERROR, "IOUI-MP-YDL", "%s", _b); } while(0)
-#else
-// 落盘 + 调试器输出 (旧实现只调 OutputDebugStringA, 无调试器时完全不可见)
-#define MP_YDL_LOGI(...) do { char _b[512]; snprintf(_b, sizeof(_b), __VA_ARGS__); YDLDevice::AppendLog(_b); } while(0)
-#define MP_YDL_LOGE(...) do { char _b[512]; snprintf(_b, sizeof(_b), __VA_ARGS__); YDLDevice::AppendLog(_b); } while(0)
-#endif
+// 统一插件日志: 落点 <DLL 目录>/Logs/MP-YDL.log (与宿主日志同目录便于一起取证)
+// 级别可用环境变量 IOUI_LOG_LEVEL 现场调整, 无需重编译。
+#define MP_YDL_LOGI(...) IOUI_LOGI(__VA_ARGS__)
+#define MP_YDL_LOGE(...) IOUI_LOGE(__VA_ARGS__)
 
 namespace dh = DevelopHelper;
 
@@ -34,6 +32,9 @@ std::map<uint8, ioui::PluginChannelBinding> g_channelBindings;
 
 IOUI_API DeviceInfo* IOUI_CALL Initialize()
 {
+    // 统一日志: 初始化一次 (幂等), 落点 <DLL目录>/Logs/MP-YDL.log
+    IOUI::Log::Init("MP-YDL");
+
     devInfo.InputCount = 64;
     devInfo.OutputCount = 64;
     // AD 域必须非 0, 否则宿主 ExternalIO 会跳过 GetDeviceAD (if (axisCount > 0)),

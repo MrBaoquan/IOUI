@@ -6,23 +6,16 @@
 #include "YDLDevice.h"
 #include "Paths.hpp"
 #include "IOUIPlatform.h"
+#include "IOUILog.hpp"
 #include "rapidxml/rapidxml.hpp"
 #include "rapidxml/rapidxml_utils.hpp"
 #include <sstream>
 #include <iostream>
 #include <chrono>
-#include <fstream>
-#include <ctime>
-#include <cstring>
 
-#if IOUI_PLATFORM_ANDROID
-#include <android/log.h>
-#define YDL_LOGI(...) do { char _b[512]; snprintf(_b, sizeof(_b), __VA_ARGS__); __android_log_print(ANDROID_LOG_INFO, "IOUI-MP-YDL", "%s", _b); } while(0)
-#define YDL_LOGE(...) do { char _b[512]; snprintf(_b, sizeof(_b), __VA_ARGS__); __android_log_print(ANDROID_LOG_ERROR, "IOUI-MP-YDL", "%s", _b); } while(0)
-#else
-#define YDL_LOGI(...) do { char _b[512]; snprintf(_b, sizeof(_b), __VA_ARGS__); YDLDevice::AppendLog(_b); } while(0)
-#define YDL_LOGE(...) do { char _b[512]; snprintf(_b, sizeof(_b), __VA_ARGS__); YDLDevice::AppendLog(_b); } while(0)
-#endif
+// 统一插件日志 (落点见 IOUILog.hpp)
+#define YDL_LOGI(...) IOUI_LOGI(__VA_ARGS__)
+#define YDL_LOGE(...) IOUI_LOGE(__VA_ARGS__)
 
 YDLDevice& YDLDevice::Instance()
 {
@@ -37,64 +30,6 @@ YDLDevice::YDLDevice()
 YDLDevice::~YDLDevice()
 {
     Exit();
-}
-
-void YDLDevice::AppendLog(const char* line)
-{
-    if (!line)
-        return;
-
-    static std::mutex logMutex;
-    std::lock_guard<std::mutex> lock(logMutex);
-
-#ifdef _WIN32
-    OutputDebugStringA(line);
-#endif
-
-    try
-    {
-        const std::string dir = DevelopHelper::Paths::Instance().GetLogDir();
-        if (dir.empty())
-            return;
-#ifdef _WIN32
-        // Logs 目录可能尚不存在 (插件日志此前没有落盘通道, 宿主也不会为它建)
-        CreateDirectoryA(dir.c_str(), nullptr);
-#endif
-        const std::string path = dir + "MP-YDL.log";
-
-        // 简单封顶 (2MB): 超过则截断重写, 避免长期运行无限增长
-        {
-            std::ifstream probe(path, std::ios::binary | std::ios::ate);
-            if (probe.is_open() && probe.tellg() > 2 * 1024 * 1024)
-            {
-                probe.close();
-                std::ofstream trunc(path, std::ios::trunc);
-            }
-        }
-
-        std::ofstream ofs(path, std::ios::app);
-        if (!ofs.is_open())
-            return;
-
-        std::time_t t = std::time(nullptr);
-        std::tm tmv{};
-#ifdef _WIN32
-        localtime_s(&tmv, &t);
-#else
-        localtime_r(&t, &tmv);
-#endif
-        char ts[32] = {0};
-        std::strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmv);
-
-        ofs << ts << " " << line;
-        const std::size_t n = std::strlen(line);
-        if (n == 0 || line[n - 1] != '\n')
-            ofs << "\n";
-    }
-    catch (...)
-    {
-        /* 日志失败不得影响设备逻辑 */
-    }
 }
 
 int YDLDevice::InitDevice(int devID)

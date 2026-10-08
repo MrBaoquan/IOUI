@@ -4,7 +4,7 @@
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup>
     <OutDir>$(SolutionDir)Binaries\Win32\Debug\</OutDir>
-    <IntDir>$(SolutionDir)Binaries\Win32\Debug\Temp\</IntDir>
+    <IntDir>$(SolutionDir)Binaries\Win32\Debug\Temp\$(ProjectName)\</IntDir>
     <TargetName>IOUI-Win32-$(ProjectName)</TargetName>
     <IncludePath>$(SolutionDir)vendor\includes;$(ProjectDir)Source\Public;$(IncludePath)</IncludePath>
     <LibraryPath>$(SolutionDir)Binaries\Win32\Debug\Libraries;$(LibraryPath)</LibraryPath>
