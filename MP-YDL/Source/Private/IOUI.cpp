@@ -17,11 +17,12 @@
 
 #if IOUI_PLATFORM_ANDROID
 #include <android/log.h>
-#define MP_YDL_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "IOUI-MP-YDL", __VA_ARGS__)
-#define MP_YDL_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "IOUI-MP-YDL", __VA_ARGS__)
+#define MP_YDL_LOGI(...) do { char _b[512]; snprintf(_b, sizeof(_b), __VA_ARGS__); __android_log_print(ANDROID_LOG_INFO, "IOUI-MP-YDL", "%s", _b); } while(0)
+#define MP_YDL_LOGE(...) do { char _b[512]; snprintf(_b, sizeof(_b), __VA_ARGS__); __android_log_print(ANDROID_LOG_ERROR, "IOUI-MP-YDL", "%s", _b); } while(0)
 #else
-#define MP_YDL_LOGI(...) OutputDebugStringA(__VA_ARGS__)
-#define MP_YDL_LOGE(...) OutputDebugStringA(__VA_ARGS__)
+// 落盘 + 调试器输出 (旧实现只调 OutputDebugStringA, 无调试器时完全不可见)
+#define MP_YDL_LOGI(...) do { char _b[512]; snprintf(_b, sizeof(_b), __VA_ARGS__); YDLDevice::AppendLog(_b); } while(0)
+#define MP_YDL_LOGE(...) do { char _b[512]; snprintf(_b, sizeof(_b), __VA_ARGS__); YDLDevice::AppendLog(_b); } while(0)
 #endif
 
 namespace dh = DevelopHelper;

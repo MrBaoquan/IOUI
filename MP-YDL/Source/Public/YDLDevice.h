@@ -122,6 +122,13 @@ public:
     static std::string JsonEscape(const std::string& in);
     static std::string JsonUnescape(const std::string& in);
 
+    /// 追加一行插件日志 (同时输出到调试器)。
+    ///
+    /// 此前插件日志只走 OutputDebugStringA —— **未附加调试器时完全不可见**,
+    /// 现场遇到"设备不响应"时无法看到插件到底报了什么。现同时落盘到
+    /// <LogDir>/MP-YDL.log, 便于与宿主日志一起取证。
+    static void AppendLog(const char* line);
+
 private:
     YDLDevice();
     ~YDLDevice();

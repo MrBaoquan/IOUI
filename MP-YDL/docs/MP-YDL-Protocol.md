@@ -4,9 +4,12 @@
 
 ## 平台概况
 
-影动力播控平台 (`gaming_motion_platform`)，面向体感游戏的动感座椅+特效控制。通过 UDP JSON 与游戏端双向通讯。
+影动力播控平台 (`gaming_motion_platform`)，面向体感游戏的动感座椅+特效控制。通过 UDP JSON 与播控端双向通讯。
 
-- 本地端口: 30120 | 远程端口: 30121
+- **角色**: 本插件以**游戏端**身份参与；**播控端**是厂家的服务软件。
+- **端口约定** (原厂协议 §1.1):
+  - 播控端端口 = 30120 —— 插件**发往**这里 (`config.xml` 的 `port`)
+  - 游戏端端口 = 30121 —— 插件**监听**自己这一侧 (`config.xml` 的 `localPort`)
 - 设备打开后自动发送 Ready 状态、自动维持 1s 心跳
 - 无安全约束装置、无门控、无载具转运
 
@@ -192,6 +195,14 @@ IOStudio (C#)
 | 香味走 `CustomMixEffect` 时把 `FanStrength/WaterOpen` 写死为 0/false，会误关已开的风扇/水 | 新增 `SendSmellEffect`，自动带上当前风扇/水状态 |
 | `AxisCount = 0` 但实现了 `GetDeviceAD` → 宿主 `if (axisCount > 0)` 跳过，`AD[5]` 成死代码（且与本文档矛盾） | `Initialize()` 改为 `AxisCount = 16`（统一协议的“平台姿态实际值域 AD[0..15]”），`AD[5]` 现在可被宿主读取 |
 | 发送失败静默 | `SendToRemote` 检查 `ec` 并记录失败原因 |
+
+### 第二轮 (端口角色与可观测性)
+
+| 问题 | 修复 |
+|---|---|
+| **P1-4 端口角色反了**: 插件是"游戏端", 却 `localPort=30120`(播控端端口) / `port=30121`(游戏端端口) —— 占着播控端的端口, 又把游戏端方向的命令发给游戏端端口 | `config.xml` 改为 `port=30120`(发往播控端) / `localPort=30121`(监听游戏端)。实测插件日志: `local=30121(bound), remote=127.0.0.1:30120` |
+| **`SO_REUSEADDR` 导致端口无法独占**: Windows 下带 `SO_REUSEADDR` 的 socket 会被其它进程**抢占**同一端口, 多实例还会静默共享 | 去掉 `reuse_address(true)`。实测 netstat: `0.0.0.0:30121` 由插件进程独占 |
+| **插件日志不可见**: 只用 `OutputDebugStringA`, 未附加调试器时完全看不到, 现场无法排查 | 新增 `YDLDevice::AppendLog`, 同时落盘到 `<LogDir>/MP-YDL.log` (自动建目录, 2MB 封顶) |
 
 > 仍待与原厂确认：`localPort=30120`（协议中播控端端口）却发送“游戏端→播控端”方向的
 > `PlatformEffect`/`Cylinder`，端口角色与命令方向不一致（见审查文档 P1-4）。
