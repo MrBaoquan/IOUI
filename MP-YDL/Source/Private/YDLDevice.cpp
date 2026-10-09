@@ -23,6 +23,36 @@ YDLDevice& YDLDevice::Instance()
     return instance;
 }
 
+long long YDLDevice::NowMs()
+{
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+// 状态位变化时打印一行 —— 让"链路健康如何驱动 DI[0..15]"可被现场日志/自动化测试取证。
+void YDLDevice::LogStatusIfChanged()
+{
+    const bool ready = IsReady();
+    const bool fault = HasFault();
+    const bool link = IsLinkAlive();
+    const bool busy = IsBusy();
+    const long long age = GetLastRecvAgeMs();
+
+    std::string cur = std::string("ready=") + (ready ? "1" : "0")
+        + " fault=" + (fault ? "1" : "0")
+        + " link=" + (link ? "1" : "0")
+        + " busy=" + (busy ? "1" : "0")
+        + " lastRecvAgeMs=" + (age < 0 ? std::string("n/a") : std::to_string(age));
+
+    {
+        std::lock_guard<std::mutex> lock(statusLogMutex_);
+        if (cur == lastStatusLog_)
+            return;
+        lastStatusLog_ = cur;
+    }
+    YDL_LOGI("YDL status: %s (DI[0]=system_ready DI[5]=fault_active DI[7]=busy DI[46]=interlock_ok)\n", cur.c_str());
+}
+
 YDLDevice::YDLDevice()
 {
 }
@@ -213,6 +243,16 @@ void YDLDevice::Exit()
 
     started = false;
     bindOk = false;
+
+    // 重置真实链路健康状态, 使下次 OpenDevice 从头开始 (不被上一会话的计时污染)
+    platformSeen_.store(false);
+    sendFault_.store(false);
+    lastRecvMs_.store(0);
+    lastSendMs_.store(0);
+    {
+        std::lock_guard<std::mutex> lock(statusLogMutex_);
+        lastStatusLog_.clear();
+    }
     {
         std::lock_guard<std::mutex> lock(cylinderMutex);
         pendingCylinder.clear();
@@ -555,6 +595,9 @@ void YDLDevice::HandleReceivedMessage(const std::string& content)
         std::string para;
         TryGetJsonString(content, "Para", para);
 
+        // 如实记录收到的命令 (便于现场取证与自动化闭环断言)
+        YDL_LOGI("YDL recv: cmd=%s para=%s\n", cmd.c_str(), para.c_str());
+
         // Update internal state
         if (cmd == YDLCmd::KeyState)
         {
@@ -616,6 +659,46 @@ int YDLDevice::GetNeedCoins() const
     return needCoins;
 }
 
+// ========== 真实链路健康 ==========
+
+bool YDLDevice::IsReady() const
+{
+    return started && bindOk;
+}
+
+bool YDLDevice::HasFault() const
+{
+    return started && (!bindOk || sendFault_.load());
+}
+
+bool YDLDevice::IsBusy(int windowMs) const
+{
+    long long t = lastSendMs_.load();
+    if (t <= 0)
+        return false;
+    return (NowMs() - t) <= static_cast<long long>(windowMs);
+}
+
+bool YDLDevice::IsLinkAlive() const
+{
+    if (!platformSeen_.load())
+        return false;
+    long long t = lastRecvMs_.load();
+    if (t <= 0)
+        return false;
+    return (NowMs() - t) <= kLinkTimeoutMs;
+}
+
+long long YDLDevice::GetLastRecvAgeMs() const
+{
+    if (!platformSeen_.load())
+        return -1;
+    long long t = lastRecvMs_.load();
+    if (t <= 0)
+        return -1;
+    return NowMs() - t;
+}
+
 // ========== boost::asio helpers ==========
 
 void YDLDevice::SendToRemote(const char* data, int len)
@@ -624,7 +707,9 @@ void YDLDevice::SendToRemote(const char* data, int len)
         return;
     if (!udpSocket_.is_open())
     {
+        sendFault_.store(true);
         YDL_LOGE("MP-YDL: send skipped, socket not open\n");
+        LogStatusIfChanged();
         return;
     }
     boost::system::error_code ec;
@@ -633,10 +718,17 @@ void YDLDevice::SendToRemote(const char* data, int len)
         remoteEndpoint_, 0, ec);
     if (ec)
     {
-        // 发送失败必须可见, 否则表现为"编排在跑但设备没反应"
+        // 发送失败必须可见, 否则表现为"编排在跑但设备没反应"; 同时点亮 fault_active。
+        sendFault_.store(true);
         YDL_LOGE("MP-YDL: send_to %s:%d failed: %s\n",
                  remoteIP.c_str(), remotePort, ec.message().c_str());
     }
+    else
+    {
+        sendFault_.store(false);
+        lastSendMs_.store(NowMs());
+    }
+    LogStatusIfChanged();
 }
 
 void YDLDevice::ReceiveLoop()
@@ -653,7 +745,11 @@ void YDLDevice::ReceiveLoop()
             boost::asio::buffer(recvBuf_), sender, 0, ec);
         if (!ec && n > 0)
         {
+            // 收到对端任何数据即视为链路在线 (真实观测, 与报文内容无关)
+            platformSeen_.store(true);
+            lastRecvMs_.store(NowMs());
             HandleReceivedMessage(std::string(recvBuf_.data(), n));
+            LogStatusIfChanged();
         }
     }
 }

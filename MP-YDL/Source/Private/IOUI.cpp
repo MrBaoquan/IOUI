@@ -4,8 +4,10 @@
  *  Email: mrma617@gmail.com
  */
 #include <stdlib.h>
+#include <cstdio>
 #include <vector>
 #include <map>
+#include <mutex>
 #include <string>
 #include <cstring>
 #include <sstream>
@@ -206,6 +208,11 @@ IOUI_API int IOUI_CALL GetDeviceDO(uint8 deviceIndex, short* OutDOStatus)
 
 // ========== Digital Input ==========
 // DI 独立开关量 (0/1):
+// 安全与运行态域 DI[0..15] + DI[46] —— **真实链路健康**, 非 DO 命令回显:
+//   DI[0]  system_ready  = 本端 UDP 已绑定且设备已开, 可接受命令
+//   DI[5]  fault_active  = 绑定失败 或 最近一次发送失败
+//   DI[7]  busy          = 最近 200ms 内有下发
+//   DI[46] interlock_ok  = 近期(<=3s)收到过播控端消息 (断链 → 联锁不成立)
 // 环境特效状态域 DI[16..31]:
 //   DI[16]: water_on, DI[18]: wind_on, DI[20]: hot_on, DI[22]: vibrate_on, DI[24]: scent_on
 // 硬件扩展状态域 DI[48..63]:
@@ -216,6 +223,15 @@ IOUI_API int IOUI_CALL GetDeviceDO(uint8 deviceIndex, short* OutDOStatus)
 
 IOUI_API int IOUI_CALL GetDeviceDI(uint8 deviceIndex, BYTE* OutDIStatus)
 {
+    // ---- 安全与运行态域: 由本端真实观测的链路健康驱动 ----
+    {
+        auto& ydl = YDLDevice::Instance();
+        OutDIStatus[0] = ydl.IsReady() ? 1 : 0;      // system_ready
+        OutDIStatus[5] = ydl.HasFault() ? 1 : 0;     // fault_active
+        OutDIStatus[7] = ydl.IsBusy() ? 1 : 0;       // busy
+        OutDIStatus[46] = ydl.IsLinkAlive() ? 1 : 0; // interlock_ok
+    }
+
     // 环境特效状态回读
     OutDIStatus[16] = (prevDO[16] != 0) ? 1 : 0; // water_on
     OutDIStatus[18] = (prevDO[18] != 0) ? 1 : 0; // wind_on
@@ -237,6 +253,24 @@ IOUI_API int IOUI_CALL GetDeviceDI(uint8 deviceIndex, BYTE* OutDIStatus)
     OutDIStatus[61] = (ks & (1U << 8)) ? 1 : 0;  // Back
     OutDIStatus[62] = (ks & (1U << 9)) ? 1 : 0;  // Fire
     OutDIStatus[63] = (ks & (1U << 10)) ? 1 : 0; // Skill
+
+    // 变化时打印宿主实际读到的 DI (证明安全/按键状态位按预期输出; 供自动化闭环断言)
+    {
+        static std::mutex diLogMutex;
+        static std::string lastDiLog;
+        char buf[160];
+        std::snprintf(buf, sizeof(buf),
+            "DI[0]=%d DI[5]=%d DI[7]=%d DI[46]=%d keys56..63=%d%d%d%d%d%d%d%d",
+            OutDIStatus[0], OutDIStatus[5], OutDIStatus[7], OutDIStatus[46],
+            OutDIStatus[56], OutDIStatus[57], OutDIStatus[58], OutDIStatus[59],
+            OutDIStatus[60], OutDIStatus[61], OutDIStatus[62], OutDIStatus[63]);
+        std::lock_guard<std::mutex> lock(diLogMutex);
+        if (buf != lastDiLog)
+        {
+            lastDiLog = buf;
+            MP_YDL_LOGI("host DI read: %s\n", buf);
+        }
+    }
 
     return 1;
 }
@@ -277,7 +311,20 @@ static std::string BuildCapabilitiesJson()
     { "name": "ydl.state", "direction": "host_to_plugin", "contentType": "application/json", "mode": "message" },
     { "name": "ydl.gamestate", "direction": "host_to_plugin", "contentType": "application/json", "mode": "message" },
     { "name": "ydl.coin", "direction": "bidirectional", "contentType": "application/json", "mode": "event" }
-  ]
+  ],
+  "feedback": {
+    "derived": {
+      "system_ready": 0,
+      "fault_active": 5,
+      "busy": 7,
+      "interlock_ok": 46
+    },
+    "commanded_echo": {
+      "di": [16, 18, 20, 22, 24, 48, 49],
+      "ad": [5],
+      "note": "指令回显 (非实测): 原厂协议未提供平台状态查询; 这些值等于最近一次下发命令, 不代表硬件真实状态"
+    }
+  }
 })";
 }
 

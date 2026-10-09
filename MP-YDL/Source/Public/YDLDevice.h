@@ -118,6 +118,20 @@ public:
     int GetRemotePort() const { return remotePort; }
     int GetLocalPort() const { return localPort; }
 
+    // ---- 真实链路健康 (供安全/运行态域 DI[0..15]; 非 DO 命令回显) ----
+    //
+    // 原厂协议未提供"平台状态查询", 但下列信号可由本端**真实观测**得出, 因此可以如实上报:
+    //   system_ready (DI[0])  : 设备已开且本端 UDP 已成功绑定, 可接受运动/特效命令
+    //   fault_active (DI[5])  : 绑定失败 或 最近一次发送失败
+    //   busy         (DI[7])  : 最近 windowMs 内有过下发
+    //   interlock_ok (DI[46]) : 近期收到过播控端消息 (链路在线) —— 断链时联锁不成立
+    bool IsReady() const;
+    bool HasFault() const;
+    bool IsBusy(int windowMs = 200) const;
+    bool IsLinkAlive() const;
+    /// 距上次收到播控端消息的毫秒数; 从未收到返回 -1。
+    long long GetLastRecvAgeMs() const;
+
     // JSON 字符串转义/反转义 —— 纯工具, 供插件通道层复用
     static std::string JsonEscape(const std::string& in);
     static std::string JsonUnescape(const std::string& in);
@@ -191,4 +205,16 @@ private:
     // 混合特效需要带上"当前"风扇/水状态, 否则会把手动开的风扇/水覆盖掉
     float lastFanStrength = 0.0f;
     bool lastWaterOpen = false;
+
+    // ---- 真实链路健康计时 (steady clock 毫秒; 跨线程用 atomic) ----
+    std::atomic<bool> platformSeen_{false};      // 是否收到过播控端消息
+    std::atomic<long long> lastRecvMs_{0};       // 上次收到时刻
+    std::atomic<bool> sendFault_{false};         // 最近一次发送是否失败
+    std::atomic<long long> lastSendMs_{0};       // 上次成功发送时刻
+    static constexpr long long kLinkTimeoutMs = 3000; // 链路在线判据: 3s 内收到过
+
+    static long long NowMs();                    // steady_clock -> ms
+    void LogStatusIfChanged();                   // 状态位变化时打一行 (不刷屏)
+    std::string lastStatusLog_;
+    std::mutex statusLogMutex_;
 };
