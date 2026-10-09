@@ -13,6 +13,21 @@
 - 设备打开后自动发送 Ready 状态、自动维持 1s 心跳
 - 无安全约束装置、无门控、无载具转运
 
+## 报文格式 (NetMsgJson)
+
+原厂协议规定报文为 `{ "Cmd": <字符串枚举>, "Para": <对象> }`:
+
+- `Cmd`: 字符串命令枚举 (如 `GamePlatform_Cylinder`)。
+- `Para`: **嵌套 JSON 对象** (原厂确认), **不是**转义后的 JSON 字符串:
+
+  ```json
+  {"Cmd":"GamePlatform_GameState","Para":{"GameState":"Ready"}}   // 正确
+  {"Cmd":"GamePlatform_GameState","Para":"{\"GameState\":\"Ready\"}"}  // 错误
+  ```
+
+- 无 `Para` 的命令 (如心跳 `GamePlatform_Heart`) 省略该字段。
+- 接收侧对两种形态均容忍: 优先按嵌套对象解析, 回退兼容旧的转义字符串 (灰度过渡)。
+
 ## 输出通道 (DO)
 
 **环境特效域 (DO[16..31])**
@@ -229,3 +244,16 @@ IOStudio (C#)
 > **P1-3 已解决**：`DI[0] system_ready` / `DI[5] fault_active` / `DI[7] busy` / `DI[46] interlock_ok`
 > 改由**真实链路健康**驱动（绑定/发送失败 → fault；3s 内收到播控端消息 → interlock_ok），
 > 不再是命令镜像。已用 `scripts/e2e/test_ydl_closed_loop.py` 双向闭环验证。
+
+### 第三轮 (Para 形态修正, 2026-10-09)
+
+经与原厂确认，`Para` 应为**嵌套 JSON 对象**，而非第一轮修复时采用的“转义 JSON 字符串”：
+
+| 问题 | 修复 |
+|---|---|
+| 发送侧把 `Para` 序列化为转义字符串（`"Para":"{\"GameState\":\"Ready\"}"`），与原厂不符 | `BuildNetMsgJson` 改为原样内嵌 `Para`（`"Para":{...}`）；`Cmd` 仍做 JSON 转义 |
+| 接收侧把 `Para` 当字符串读取，无法解析原厂发来的嵌套对象 | 新增 `TryGetJsonRawValue`：按平衡括号原样取出嵌套对象再解析；**兼容**旧的转义字符串形态 |
+
+> 说明：第一轮把“未转义的**非法**报文”修成“转义字符串”，两种外层都是合法 JSON，
+> 区别只在 `Para` 的值是“字符串”还是“对象”。以本轮为准。
+> 验收用例 `test_ydl_link.py` / `test_ydl_closed_loop.py` 已改为断言“`Para` 是对象”。

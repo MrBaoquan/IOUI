@@ -147,6 +147,10 @@ private:
     // 从 JSON 中取字符串字段 (容忍空白与转义)
     static bool TryGetJsonString(const std::string& json, const char* field, std::string& out);
 
+    // 从 JSON 中取字段的**原始值文本** (对象/数组/标量; 字符串则反转义)。
+    // 协议: Para 是嵌套对象, 需要原样取出再二次解析。
+    static bool TryGetJsonRawValue(const std::string& json, const char* field, std::string& out);
+
     // UDP send helper
     void SendToRemote(const char* data, int len);
 

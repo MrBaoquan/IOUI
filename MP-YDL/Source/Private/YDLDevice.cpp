@@ -271,11 +271,13 @@ void YDLDevice::Reset()
 
 // ========== JSON helpers ==========
 //
-// 协议规定 NetMsgJson.Para 是"一个字符串", 其内容本身又是一段 JSON。
-// 因此 Para 写进外层报文时必须做 JSON 字符串转义, 否则产出非法 JSON:
-//   错误: {"Cmd":"GamePlatform_GameState","Para":"{"GameState":"Ready"}"}
-//   正确: {"Cmd":"GamePlatform_GameState","Para":"{\"GameState\":\"Ready\"}"}
-// 之前的实现直接拼接, 实测 97% 的报文无法被任何标准 JSON 解析器解析。
+// 协议规定 NetMsgJson 为 { "Cmd": <字符串枚举>, "Para": <对象> }。
+// **Para 是嵌套对象**(原厂确认), 不是"转义后的 JSON 字符串":
+//   正确: {"Cmd":"GamePlatform_GameState","Para":{"GameState":"Ready"}}
+//   错误: {"Cmd":"GamePlatform_GameState","Para":"{\"GameState\":\"Ready\"}"}
+// 之前按"转义字符串"实现, 与原厂不一致 —— 接收侧会对嵌套对象解析失败,
+// 发送侧厂商也读不到对象。此处两个方向都改为嵌套对象。
+// JsonEscape 仍用于 Cmd 这类字符串字段。
 
 std::string YDLDevice::JsonEscape(const std::string& in)
 {
@@ -391,13 +393,74 @@ bool YDLDevice::TryGetJsonString(const std::string& json, const char* field, std
     return true;
 }
 
+/// 取 JSON 字段的原始值文本 (对象/数组原样返回; 字符串则反转义; 标量原样)。
+/// 协议里 Para 是嵌套对象, 必须先原样取出这段子 JSON, 再交给内部字段解析。
+bool YDLDevice::TryGetJsonRawValue(const std::string& json, const char* field, std::string& out)
+{
+    if (!field) return false;
+    const std::string key = std::string("\"") + field + "\"";
+    size_t p = json.find(key);
+    if (p == std::string::npos) return false;
+    p = json.find(':', p + key.size());
+    if (p == std::string::npos) return false;
+    ++p;
+    while (p < json.size() && (json[p] == ' ' || json[p] == '\t' || json[p] == '\r' || json[p] == '\n')) ++p;
+    if (p >= json.size()) return false;
+
+    const char c = json[p];
+
+    if (c == '"')
+    {
+        // 兼容旧形态 (转义 JSON 字符串): 反转义后返回其内容。
+        return TryGetJsonString(json, field, out);
+    }
+
+    if (c == '{' || c == '[')
+    {
+        // 平衡扫描, 跳过字符串字面量 (含转义), 直到配对的收尾括号。
+        const size_t start = p;
+        int depth = 0;
+        bool inStr = false;
+        for (; p < json.size(); ++p)
+        {
+            const char ch = json[p];
+            if (inStr)
+            {
+                if (ch == '\\') { ++p; continue; }
+                if (ch == '"') inStr = false;
+                continue;
+            }
+            if (ch == '"') { inStr = true; continue; }
+            if (ch == '{' || ch == '[') ++depth;
+            else if (ch == '}' || ch == ']')
+            {
+                --depth;
+                if (depth <= 0) { ++p; break; }
+            }
+        }
+        out = json.substr(start, p - start);
+        return true;
+    }
+
+    // 标量 (数字/true/false/null): 读到结构性分隔符为止。
+    const size_t start = p;
+    while (p < json.size() && json[p] != ',' && json[p] != '}' && json[p] != ']') ++p;
+    out = json.substr(start, p - start);
+    while (!out.empty() && (out.back() == ' ' || out.back() == '\t' ||
+                            out.back() == '\r' || out.back() == '\n'))
+        out.pop_back();
+    return true;
+}
+
 std::string YDLDevice::BuildNetMsgJson(const std::string& cmd, const std::string& para)
 {
     std::ostringstream oss;
     oss << "{\"Cmd\":\"" << JsonEscape(cmd) << "\"";
     if (!para.empty())
     {
-        oss << ",\"Para\":\"" << JsonEscape(para) << "\"";
+        // 协议: Para 是**嵌套对象**(不是转义字符串)。para 本身已是合法 JSON
+        // (各 SendXxx 内部用 JsonEscape 处理过其字符串值), 原样嵌入即可。
+        oss << ",\"Para\":" << para;
     }
     oss << "}";
     return oss.str();
@@ -581,9 +644,9 @@ static bool TryGetJsonInt(const std::string& json, const char* field, long& out)
 // Parse JSON content, update internal state, and dispatch callback directly
 // (called from ReceiveLoop thread, like Simulator's push model)
 //
-// 注意: 协议规定 Para 是"转义后的 JSON 字符串"。
-// 这里必须**先反转义**再解析内部字段, 否则无法解析规范对端发来的报文
-// (旧实现假定未转义, 与协议相反 —— 只修发送侧会造成收发不对称)。
+// 注意: 协议规定 Para 是**嵌套对象**(原厂确认)。
+// 用 TryGetJsonRawValue 原样取出这段子 JSON 再解析内部字段;
+// 该 helper 同时兼容旧的"转义 JSON 字符串"形态, 便于灰度过渡。
 void YDLDevice::HandleReceivedMessage(const std::string& content)
 {
     try
@@ -593,7 +656,7 @@ void YDLDevice::HandleReceivedMessage(const std::string& content)
             return;
 
         std::string para;
-        TryGetJsonString(content, "Para", para);
+        TryGetJsonRawValue(content, "Para", para);
 
         // 如实记录收到的命令 (便于现场取证与自动化闭环断言)
         YDL_LOGI("YDL recv: cmd=%s para=%s\n", cmd.c_str(), para.c_str());
