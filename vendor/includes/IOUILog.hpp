@@ -45,6 +45,15 @@
 #include <windows.h>
 #endif
 
+#if !IOUI_PLATFORM_WINDOWS
+// POSIX 大小写不敏感比较: MSVC 的 _stricmp 在 Clang/GCC (Android) 上不存在,
+// 用 strcasecmp 映射, 保持调用点不变。
+#include <strings.h>
+#ifndef _stricmp
+#define _stricmp strcasecmp
+#endif
+#endif
+
 namespace IOUI
 {
     enum class LogLevel
