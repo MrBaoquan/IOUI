@@ -160,5 +160,6 @@ IOUI_API int __stdcall SetPluginChannelDispatcher(uint8 deviceIndex, void* dispa
         return 0;
     }
 
-    return it->second.SetDispatcher(dispatcher, userData);
+    // C ABI 以 void* 传递函数指针；MSVC 允许隐式转换，Clang/GCC 需要显式转换（Android 构建）。
+    return it->second.SetDispatcher(reinterpret_cast<ioui::PluginChannelBinding::Dispatcher>(dispatcher), userData);
 }
