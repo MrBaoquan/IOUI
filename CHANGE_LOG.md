@@ -1,4 +1,7 @@
 ## 更新日志
+v2.49.11 (2026.08.18)
+- 修复USB840多设备index互换问题：迁移至libusb-1.0，首次运行自动生成Config/USB840/config.ini绑定表（序列号优先，无序列号按USB物理端口），index跨重启/重插稳定，新设备自动追加
+
 v2.49.10 (2026.02.07)
 - 优化IOHUB对Ascii码及Hex码的冲突
 - 修复data_format不起作用的bug
