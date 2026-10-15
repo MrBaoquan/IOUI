@@ -5,12 +5,12 @@
 class TISocket;
 class ChairDevice;
 
-typedef std::function<void(const char*)> OnUDPReceivedDelegate;
+typedef std::function<void(const char *)> OnUDPReceivedDelegate;
 
-class  ChairDevManager
+class ChairDevManager
 {
 public:
-	static ChairDevManager& Instance();
+	static ChairDevManager &Instance();
 
 	void BindFeedBack(OnUDPReceivedDelegate _callback);
 
@@ -25,7 +25,7 @@ public:
 	const unsigned char Speed() const;
 
 	void Pitch(const float _pitch);
-	
+
 	void Roll(const float _roll);
 
 	void Speed(const float _speed);
@@ -37,7 +37,7 @@ public:
 private:
 	ChairDevManager();
 	~ChairDevManager();
-	ChairDevManager(ChairDevManager&);
+	ChairDevManager(ChairDevManager &);
 
 private:
 	std::string ip = "127.0.0.1";
@@ -51,7 +51,7 @@ private:
 	float limitRoll = 18.f;
 
 	float limitSpeed = 10.f;
-	
-	TISocket* udpSocket = nullptr;
-	ChairDevice* chDevice = nullptr;
+
+	TISocket *udpSocket = nullptr;
+	ChairDevice *chDevice = nullptr;
 };

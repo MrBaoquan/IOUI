@@ -13,14 +13,14 @@
 
 #define clamp(val, lower, upper) ((std::min)((upper), (std::max)((val), (lower))))
 
-
-std::string float2string(float InVal,int precNum=1) {
+std::string float2string(float InVal, int precNum = 1)
+{
 	std::stringstream stream;
 	stream << std::fixed << std::setprecision(precNum) << InVal;
 	return stream.str();
 }
 
-ChairDevManager& ChairDevManager::Instance()
+ChairDevManager &ChairDevManager::Instance()
 {
 	static ChairDevManager instance;
 	return instance;
@@ -28,7 +28,7 @@ ChairDevManager& ChairDevManager::Instance()
 
 void ChairDevManager::BindFeedBack(OnUDPReceivedDelegate _callback)
 {
-	//udpSocket->BindOnUDPReveivedDelegate(_callback);
+	// udpSocket->BindOnUDPReveivedDelegate(_callback);
 }
 
 int ChairDevManager::InitDevice(int DevID)
@@ -43,19 +43,18 @@ int ChairDevManager::InitDevice(int DevID)
 	try
 	{
 
-		
 		file<> fdoc(file_path.data());
 		doc.parse<0>(fdoc.data());
-		xml_node<>* root = doc.first_node("MPRoot")->first_node("ChairDevice");
+		xml_node<> *root = doc.first_node("MPRoot")->first_node("ChairDevice");
 
-		for (int _idx = 0; _idx < DevID; ++_idx) {
+		for (int _idx = 0; _idx < DevID; ++_idx)
+		{
 			root = root->next_sibling("ChairDevice");
 		}
-		
 
 		speed = static_cast<float>(std::atoi(root->first_attribute("time")->value()));
 		chDevice->Speed = speed;
-		
+
 		limitPitch = static_cast<float>(std::atof(root->first_attribute("lim_pitch")->value()));
 		limitRoll = static_cast<float>(std::atof(root->first_attribute("lim_roll")->value()));
 		limitYaw = static_cast<float>(std::atof(root->first_attribute("lim_yaw")->value()));
@@ -69,7 +68,7 @@ int ChairDevManager::InitDevice(int DevID)
 
 		limitAngle = static_cast<float>(std::atof(root->first_attribute("lim_angle")->value()));
 
-		xml_node<>* udpNode = root->first_node("UDP");
+		xml_node<> *udpNode = root->first_node("UDP");
 		ip = udpNode->first_attribute("ip")->value();
 		port = std::atoi(udpNode->first_attribute("port")->value());
 		int localPort = std::atoi(udpNode->first_attribute("localPort")->value());
@@ -104,10 +103,10 @@ const float ChairDevManager::Pitch() const
 	return chDevice->Pose.X;
 }
 
-
 void ChairDevManager::Pitch(const float _pitch)
 {
-	chDevice->Pose.X = clamp(_pitch, -limitPitch, limitPitch);;
+	chDevice->Pose.X = clamp(_pitch, -limitPitch, limitPitch);
+	;
 }
 
 void ChairDevManager::Yaw(const float _yaw)
@@ -127,7 +126,7 @@ const float ChairDevManager::Roll() const
 
 void ChairDevManager::Roll(const float _roll)
 {
-	chDevice->Pose.Z = clamp(_roll,-limitRoll,limitRoll);
+	chDevice->Pose.Z = clamp(_roll, -limitRoll, limitRoll);
 }
 
 void ChairDevManager::X(const float _x)
@@ -163,49 +162,39 @@ void ChairDevManager::Speed(const float _speed)
 int ChairDevManager::DoAction()
 {
 	std::string _actionData = "";
-	if (command == "A3") {
+	if (command == "A3")
+	{
 		_actionData = "@" + command + ":" + float2string(chDevice->Pose.Z) + "," + float2string(chDevice->Pose.X) + "," + float2string(chDevice->Offset.Z) + ",00#";
 	}
-	else if (command == "A3T") {
-		_actionData = "@" + command + ":" + float2string(chDevice->Pose.Z) + "," + float2string(chDevice->Pose.X) + "," + float2string(chDevice->Offset.Z) + ","
-			+float2string(chDevice->Speed,0)
-			+"#";
+	else if (command == "A3T")
+	{
+		_actionData = "@" + command + ":" + float2string(chDevice->Pose.Z) + "," + float2string(chDevice->Pose.X) + "," + float2string(chDevice->Offset.Z) + "," + float2string(chDevice->Speed, 0) + "#";
 	}
-	else if (command == "A4") {
-		_actionData = "@" + command + ":" + float2string(chDevice->Pose.Z) + "," + float2string(chDevice->Pose.X) + "," + float2string(chDevice->Offset.Z) + "," 
-			+float2string(chDevice->Angle,0)+","
-			+ "00#";
+	else if (command == "A4")
+	{
+		_actionData = "@" + command + ":" + float2string(chDevice->Pose.Z) + "," + float2string(chDevice->Pose.X) + "," + float2string(chDevice->Offset.Z) + "," + float2string(chDevice->Angle, 0) + "," + "00#";
 	}
-	else if (command == "A4T") {
-		_actionData = "@" + command + ":" + float2string(chDevice->Pose.Z) + "," + float2string(chDevice->Pose.X) + "," + float2string(chDevice->Offset.Z) + ","
-			+ float2string(chDevice->Angle, 0) + "," + float2string(chDevice->Speed, 0)
-			+ "#";
+	else if (command == "A4T")
+	{
+		_actionData = "@" + command + ":" + float2string(chDevice->Pose.Z) + "," + float2string(chDevice->Pose.X) + "," + float2string(chDevice->Offset.Z) + "," + float2string(chDevice->Angle, 0) + "," + float2string(chDevice->Speed, 0) + "#";
 	}
-	else if (command == "A6") {
-		_actionData = "@" + command + ":" + float2string(chDevice->Pose.Z) + "," + float2string(chDevice->Pose.X) + "," + float2string(chDevice->Pose.Y) + ","
-			+ float2string(chDevice->Offset.X) + "," + float2string(chDevice->Offset.Y) + "," + float2string(chDevice->Offset.Z) + ","
-			+ "00#";
+	else if (command == "A6")
+	{
+		_actionData = "@" + command + ":" + float2string(chDevice->Pose.Z) + "," + float2string(chDevice->Pose.X) + "," + float2string(chDevice->Pose.Y) + "," + float2string(chDevice->Offset.X) + "," + float2string(chDevice->Offset.Y) + "," + float2string(chDevice->Offset.Z) + "," + "00#";
 	}
-	else if (command == "A6T") {
-		_actionData = "@" + command + ":" + float2string(chDevice->Pose.Z) + "," + float2string(chDevice->Pose.X) + "," + float2string(chDevice->Pose.Y) + ","
-			+ float2string(chDevice->Offset.X) + "," + float2string(chDevice->Offset.Y) + "," + float2string(chDevice->Offset.Z) + "," 
-			+ float2string(chDevice->Speed, 0)
-			+ "#";
+	else if (command == "A6T")
+	{
+		_actionData = "@" + command + ":" + float2string(chDevice->Pose.Z) + "," + float2string(chDevice->Pose.X) + "," + float2string(chDevice->Pose.Y) + "," + float2string(chDevice->Offset.X) + "," + float2string(chDevice->Offset.Y) + "," + float2string(chDevice->Offset.Z) + "," + float2string(chDevice->Speed, 0) + "#";
 	}
-	else if (command == "A7") {
-		_actionData = "@" + command + ":" + float2string(chDevice->Pose.Z) + "," + float2string(chDevice->Pose.X) + "," + float2string(chDevice->Pose.Y) + ","
-			+ float2string(chDevice->Offset.X) + "," + float2string(chDevice->Offset.Y) + "," + float2string(chDevice->Offset.Z) + ","
-			+ float2string(chDevice->Angle, 0)
-			+ "00#";
+	else if (command == "A7")
+	{
+		_actionData = "@" + command + ":" + float2string(chDevice->Pose.Z) + "," + float2string(chDevice->Pose.X) + "," + float2string(chDevice->Pose.Y) + "," + float2string(chDevice->Offset.X) + "," + float2string(chDevice->Offset.Y) + "," + float2string(chDevice->Offset.Z) + "," + float2string(chDevice->Angle, 0) + "00#";
 	}
-	else if (command == "A7T") {
-		_actionData = "@" + command + ":" + float2string(chDevice->Pose.Z) + "," + float2string(chDevice->Pose.X) + "," + float2string(chDevice->Pose.Y) + ","
-			+ float2string(chDevice->Offset.X) + "," + float2string(chDevice->Offset.Y) + "," + float2string(chDevice->Offset.Z) + ","
-			+ float2string(chDevice->Angle, 0) + ","
-			+ float2string(chDevice->Speed, 0)
-			+ "#";
+	else if (command == "A7T")
+	{
+		_actionData = "@" + command + ":" + float2string(chDevice->Pose.Z) + "," + float2string(chDevice->Pose.X) + "," + float2string(chDevice->Pose.Y) + "," + float2string(chDevice->Offset.X) + "," + float2string(chDevice->Offset.Y) + "," + float2string(chDevice->Offset.Z) + "," + float2string(chDevice->Angle, 0) + "," + float2string(chDevice->Speed, 0) + "#";
 	}
-	return udpSocket->Send(_actionData.data(),_actionData.size());
+	return udpSocket->Send(_actionData.data(), _actionData.size());
 }
 
 void ChairDevManager::Exit()
@@ -219,9 +208,8 @@ ChairDevManager::ChairDevManager()
 	chDevice = new ChairDevice();
 }
 
-ChairDevManager::ChairDevManager(ChairDevManager&)
+ChairDevManager::ChairDevManager(ChairDevManager &)
 {
-
 }
 
 ChairDevManager::~ChairDevManager()

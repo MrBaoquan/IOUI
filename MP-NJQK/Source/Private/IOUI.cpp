@@ -12,17 +12,18 @@
 namespace dh = DevelopHelper;
 
 DeviceInfo devInfo;
-IOUI_API DeviceInfo* IOUI_CALL Initialize()
+IOUI_API DeviceInfo *IOUI_CALL Initialize()
 {
 	devInfo.InputCount = 32;
 	devInfo.OutputCount = 32;
 	devInfo.AxisCount = 0;
-    return &devInfo;
+	return &devInfo;
 }
 
-IOUI_API int IOUI_CALL SetPluginRuntimeRoot(const char* runtimeRoot)
+IOUI_API int IOUI_CALL SetPluginRuntimeRoot(const char *runtimeRoot)
 {
-	if (!runtimeRoot || runtimeRoot[0] == '\0') return 0;
+	if (!runtimeRoot || runtimeRoot[0] == '\0')
+		return 0;
 	dh::Paths::Instance().SetRuntimeRoot(runtimeRoot);
 	return 1;
 }
@@ -38,33 +39,34 @@ IOUI_API int IOUI_CALL CloseDevice(uint8 deviceIndex)
 {
 	ChairDevManager::Instance().Reset();
 	ChairDevManager::Instance().Exit();
-    return 1;
+	return 1;
 }
 
-IOUI_API int IOUI_CALL SetDeviceDO(uint8 deviceIndex, short* InDOStatus)
+IOUI_API int IOUI_CALL SetDeviceDO(uint8 deviceIndex, short *InDOStatus)
 {
 	ChairDevManager::Instance().Speed(static_cast<unsigned char>(InDOStatus[0]));
 	ChairDevManager::Instance().Pitch(InDOStatus[1]);
 	ChairDevManager::Instance().Roll(InDOStatus[3]);
 	ChairDevManager::Instance().DoAction();
-    return 1;
+	return 1;
 }
 
-IOUI_API int IOUI_CALL GetDeviceDO(uint8 deviceIndex, short* OutDOStatus)
+IOUI_API int IOUI_CALL GetDeviceDO(uint8 deviceIndex, short *OutDOStatus)
 {
-    return 0;
+	return 0;
 }
 
-IOUI_API int IOUI_CALL GetDeviceDI(uint8 deviceIndex, BYTE* OutDIStatus)
+IOUI_API int IOUI_CALL GetDeviceDI(uint8 deviceIndex, BYTE *OutDIStatus)
 {
-    return 0;
+	return 0;
 }
 
-IOUI_API int IOUI_CALL GetDeviceAD(uint8 deviceIndex, short* OutADStatus)
+IOUI_API int IOUI_CALL GetDeviceAD(uint8 deviceIndex, short *OutADStatus)
 {
-    return 0;
+	return 0;
 }
 
-IOUI_API int IOUI_CALL RefreshStreamingData(uint8 deviceIndex, BYTE* Data, unsigned int Size) {
+IOUI_API int IOUI_CALL RefreshStreamingData(uint8 deviceIndex, BYTE *Data, unsigned int Size)
+{
 	return 0;
 }
