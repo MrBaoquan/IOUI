@@ -2,10 +2,10 @@
 
 ## 概述
 
-MODBUS模块是IOUI框架下的设备驱动模块，支持Modbus RTU和Modbus TCP两种通信协议。该模块能够读取数字量输入(DI)、模拟量输入(AI)，并支持数字量输出(DO)和寄存器写入功能。
+MODBUS模块是IOUI框架下的设备驱动模块，支持Modbus RTU、Modbus TCP 以及**网口承载 Modbus-RTU（RTU-over-TCP）**三种通信方式。该模块能够读取数字量输入(DI)、模拟量输入(AI)，并支持数字量输出(DO)和寄存器写入功能。
 
 **主要特性**：
-- 🔌 支持Modbus RTU（串口）和Modbus TCP（网络）双协议
+- 🔌 支持Modbus RTU（串口）、Modbus TCP（网络）和**Modbus RTU-over-TCP（网口+RTU帧）**三种模式
 - 📊 支持多种数据类型：uint16, int16, uint32, int32, float32, fixed16_16
 - 🔄 支持多字节序：AB(大端), BA(小端)
 - 🎯 支持编码器专用格式：Q16.16固定点数
@@ -72,14 +72,47 @@ parity=N
 baud_rate=9600
 ```
 
-#### 网络通信参数（Modbus TCP）
+#### 网络通信参数（Modbus TCP / RTU-over-TCP）
 ```ini
 # IP地址
 ip=192.168.1.100
 
 # TCP端口号 (默认: 502)
+# 兼容写法：tcp_port 与 port 均可用作 TCP 端口
+#  - 优先取 tcp_port
+#  - 未配置 tcp_port 时，TCP 类驱动（modbus_tcp / modbus_rtu_tcp）沿用 port 作为 TCP 端口
 port=502
+# tcp_port=502   # 显式指定 TCP 端口时也可用此项
 ```
+
+#### 网口承载 Modbus-RTU（modbus_rtu_tcp）🔌
+适用于**现场设备接的是网口，但使用 Modbus-RTU 协议帧**的场景（如串口服务器把 RS-485 透传到网口、或设备原生支持 RTU-over-TCP）。该驱动直接通过 TCP 发送**原始 Modbus-RTU 帧（含 CRC16 校验）**，与 `modbus_tcp`（MBAP 封装）帧格式不同，二者不可互换。
+
+```ini
+[device_N]
+driver=modbus_rtu_tcp
+# IP地址
+ip=192.168.6.100
+# TCP端口号（串口服务器常见 502 / 4001，按现场配置）
+port=502
+# 从机地址（RTU 帧中的站号，1-247）
+slave_addr=1
+
+# DI 配置（功能码 01/02）
+di_func=0x02
+di_addr=0x0000
+di_num=0x0010
+# AI 配置（功能码 03/04，支持表达式/字节序/多通道）
+ai_channel = 0x0000, uint16
+# DO 配置（功能码 05/06）
+do_addr=0x0010
+do_func=5
+```
+
+**注意事项**：
+- 多个设备指向相同的 `ip:port` 时会**共用同一条 TCP 连接**，通过 `slave_addr`（站号）区分不同从机，可降低串口服务器连接数。
+- 断线检测与自动重连、连接共享、AI 表达式等机制与其它驱动完全一致（`max_consecutive_failures` 生效）。
+- 写操作仅支持**单点**写：功能码 05（单线圈）/ 06（单寄存器）。
 
 #### 通用Modbus参数
 ```ini
@@ -500,6 +533,29 @@ do_addr=0x6000
 do_func=5
 
 # AI配置（使用表达式）
+ai_channel = 0x3000, uint16, x*0.1
+```
+
+### 示例5B：网口承载 Modbus-RTU（串口服务器透传）
+
+```ini
+[device_5b]
+# 关键：网口 + RTU 帧，不是 Modbus-TCP（MBAP）
+driver=modbus_rtu_tcp
+ip=192.168.6.100
+port=502
+slave_addr=1
+
+# DI配置（功能码 01/02）
+di_func=0x02
+di_addr=0x0000
+di_num=0x0010
+
+# DO配置（功能码 05/06）
+do_addr=0x0010
+do_func=5
+
+# AI配置（功能码 03/04，表达式/字节序同其它驱动）
 ai_channel = 0x3000, uint16, x*0.1
 ```
 

@@ -18,6 +18,12 @@
 #include <set>
 #include <chrono>
 #include <condition_variable>
+
+// Winsock 必须位于任何 windows.h 之前（Modbus RTU over TCP 使用原始 TCP socket 传输）
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+
 #include "IOUI.h"
 #include "Paths.hpp"
 #include "modbus/modbus.h"
@@ -31,6 +37,10 @@ DeviceInfo devInfo;
 
 IOUI_API DeviceInfo* __stdcall Initialize()
 {
+    // 初始化 Winsock（RTU-over-TCP 原始 socket 传输需要；失败不影响纯串口/TCP-MBAP 使用）
+    WSADATA wsaData;
+    WSAStartup(MAKEWORD(2, 2), &wsaData);
+
     devInfo.InputCount = 255;
     devInfo.OutputCount = 255;
     devInfo.AxisCount = 255;
@@ -116,6 +126,27 @@ std::map<std::string, int> g_connectionRefCount;
 std::map<uint8, std::string> g_deviceConnectionKey;
 
 std::mutex connectionMutex;
+
+// --- 驱动类型 ---
+enum ModbusDriverType {
+    MODBUS_DRIVER_RTU = 0,       // 串口 Modbus-RTU（libmodbus 串口后端）
+    MODBUS_DRIVER_TCP = 1,       // 以太网 Modbus-TCP（libmodbus TCP 后端，MBAP 帧）
+    MODBUS_DRIVER_RTU_TCP = 2,   // 以太网承载 Modbus-RTU（网口 + RTU 帧，串口服务器透传）
+};
+std::map<uint8, int> g_driverTypes;  // deviceIndex -> ModbusDriverType
+
+// --- Modbus RTU over TCP 原始传输（WinSock） ---
+// 现场：设备/串口服务器网口引出，但协议是 Modbus-RTU（帧含 CRC16、无 MBAP 头）。
+// libmodbus 3.1.1 的 Windows RTU 后端用 HANDLE(WriteFile/ReadFile) 操作串口，
+// 不能把 TCP socket 塞进 modbus_set_socket，因此这里用原始 Winsock + RTU 帧自行实现。
+struct RtuTcpConnection {
+    SOCKET sock = INVALID_SOCKET;
+    std::string ip;
+    int port = 502;
+    int timeoutMs = 100;
+};
+std::map<std::string, RtuTcpConnection> g_rtuTcpConnections;  // connectionKey -> 共享连接
+std::map<std::string, int> g_rtuTcpRefCount;                  // connectionKey -> 引用计数
 
 std::shared_ptr<mINI::INIFile> g_iniFile = nullptr;
 std::shared_ptr<mINI::INIStructure> g_iniStructure = nullptr;
@@ -286,6 +317,249 @@ short clampToShort(float value) {
     return static_cast<short>(value);
 }
 
+// ================== Modbus RTU over TCP（原始传输） ==================
+// 帧格式与标准 Modbus-RTU 完全一致（地址 + 功能码 + 数据 + CRC16），
+// 仅物理介质换成 TCP socket，适用于串口服务器（网口→串口透传）或原生 RTU-over-TCP 设备。
+
+// 标准 Modbus CRC16（多项式 0xA001，初始 0xFFFF），返回低字节在前
+static uint16_t rtuCrc16(const uint8_t* data, size_t len) {
+    uint16_t crc = 0xFFFF;
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= data[i];
+        for (int b = 0; b < 8; ++b) {
+            if (crc & 0x0001) crc = (crc >> 1) ^ 0xA001;
+            else crc >>= 1;
+        }
+    }
+    return crc;
+}
+
+static int rtuTcpSendAll(SOCKET sock, const uint8_t* data, size_t len) {
+    DWORD tv = 1000;
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, (const char*)&tv, sizeof(tv));
+    size_t sent = 0;
+    while (sent < len) {
+        int n = send(sock, (const char*)(data + sent), (int)(len - sent), 0);
+        if (n == SOCKET_ERROR) return -1;
+        sent += n;
+    }
+    return 0;
+}
+
+static int rtuTcpRecvExact(SOCKET sock, uint8_t* buf, size_t len, int timeoutMs) {
+    if (timeoutMs <= 0) timeoutMs = 100;
+    DWORD tv = (DWORD)timeoutMs;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv));
+    size_t got = 0;
+    while (got < len) {
+        int n = recv(sock, (char*)(buf + got), (int)(len - got), 0);
+        if (n <= 0) return -1;   // 超时 / 对端关闭 / 出错
+        got += n;
+    }
+    return 0;
+}
+
+// 建立到串口服务器/设备的 TCP 连接（带连接超时）
+static SOCKET rtuTcpConnect(const std::string& ip, int port, int timeoutMs) {
+    SOCKET sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (sock == INVALID_SOCKET) return INVALID_SOCKET;
+
+    // 非阻塞 connect + select 实现连接超时
+    u_long mode = 1;
+    ioctlsocket(sock, FIONBIO, &mode);
+
+    sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((u_short)port);
+    if (InetPtonA(AF_INET, ip.c_str(), &addr.sin_addr) != 1) {
+        closesocket(sock);
+        return INVALID_SOCKET;
+    }
+
+    int rc = connect(sock, (sockaddr*)&addr, sizeof(addr));
+    if (rc == SOCKET_ERROR) {
+        int err = WSAGetLastError();
+        if (err != WSAEWOULDBLOCK && err != WSAEINPROGRESS) {
+            closesocket(sock);
+            return INVALID_SOCKET;
+        }
+        fd_set wfds;
+        FD_ZERO(&wfds);
+        FD_SET(sock, &wfds);
+        timeval tv;
+        int t = (timeoutMs > 0) ? timeoutMs : 3000;
+        tv.tv_sec = (long)(t / 1000);
+        tv.tv_usec = (long)((t % 1000) * 1000);
+        int sel = select(0, nullptr, &wfds, nullptr, &tv);
+        if (sel <= 0) {
+            closesocket(sock);
+            return INVALID_SOCKET;
+        }
+        int soerr = 0;
+        int soerrLen = sizeof(soerr);
+        getsockopt(sock, SOL_SOCKET, SO_ERROR, (char*)&soerr, &soerrLen);
+        if (soerr != 0) {
+            closesocket(sock);
+            return INVALID_SOCKET;
+        }
+    }
+    // 恢复阻塞模式（后续用 SO_RCVTIMEO/SO_SNDTIMEO 控制超时）
+    mode = 0;
+    ioctlsocket(sock, FIONBIO, &mode);
+    // 请求-应答小帧场景关闭 Nagle，降低交互延迟
+    int nodelay = 1;
+    setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, (const char*)&nodelay, sizeof(nodelay));
+    return sock;
+}
+
+// 通用事务：发送 RTU 请求，读取并按功能码解析应答，校验 CRC
+// 成功返回应答数据区字节数（func 1/2/3/4 为数据区，5/6 为 4 字节回显）；失败返回 -1
+static int rtuTcpTransact(SOCKET sock, uint8_t slave, uint8_t expectFunc,
+                          const uint8_t* req, size_t reqLen,
+                          uint8_t* respData, size_t maxRespData, int timeoutMs) {
+    // 丢弃上次超时事务残留的应答字节，避免帧错位（连接级互斥保证此时无并发事务）
+    u_long pending = 0;
+    if (ioctlsocket(sock, FIONREAD, &pending) == 0 && pending > 0) {
+        uint8_t discard[256];
+        while (pending > 0) {
+            size_t want = (pending < sizeof(discard)) ? (size_t)pending : sizeof(discard);
+            int n = recv(sock, (char*)discard, (int)want, 0);
+            if (n <= 0) break;
+            pending -= (u_long)n;
+        }
+    }
+
+    if (rtuTcpSendAll(sock, req, reqLen) != 0) return -1;
+
+    // 应答头: [slave][func]
+    uint8_t header[2];
+    if (rtuTcpRecvExact(sock, header, 2, timeoutMs) != 0) return -1;
+    if (header[0] != slave) return -1;
+
+    uint8_t func = header[1];
+    if (func & 0x80) {
+        // 异常应答: [slave][func|0x80][exception][crc2]
+        uint8_t tail[3];
+        if (rtuTcpRecvExact(sock, tail, 3, timeoutMs) != 0) return -1;
+        return -1;
+    }
+    if (func != expectFunc) return -1;
+
+    size_t dataLen = 0;
+    uint8_t byteCount = 0;
+    switch (func) {
+        case 0x01: case 0x02: case 0x03: case 0x04: {
+            // [slave][func][byteCount][data...][crc2]
+            if (rtuTcpRecvExact(sock, &byteCount, 1, timeoutMs) != 0) return -1;
+            dataLen = byteCount;
+            if (dataLen > maxRespData) return -1;
+            break;
+        }
+        case 0x05: case 0x06: {
+            // 写单线圈/单寄存器: 应答回显 [addrHi][addrLo][valHi][valLo] (不含头尾共4字节数据)
+            dataLen = 4;
+            break;
+        }
+        default:
+            return -1;
+    }
+
+    uint8_t data[250];
+    if (dataLen > 0) {
+        if (rtuTcpRecvExact(sock, data, dataLen, timeoutMs) != 0) return -1;
+    }
+    uint8_t crcBytes[2];
+    if (rtuTcpRecvExact(sock, crcBytes, 2, timeoutMs) != 0) return -1;
+
+    // 校验 CRC（覆盖整个帧除最后 2 字节）
+    uint8_t frame[256];
+    size_t n = 0;
+    frame[n++] = header[0];
+    frame[n++] = header[1];
+    if (func >= 0x01 && func <= 0x04) frame[n++] = byteCount;
+    if (dataLen > 0) { memcpy(frame + n, data, dataLen); n += dataLen; }
+    uint16_t calc = rtuCrc16(frame, n);
+    if ((uint8_t)(calc & 0xFF) != crcBytes[0] || (uint8_t)(calc >> 8) != crcBytes[1]) return -1;
+
+    if (func == 0x05 || func == 0x06) {
+        // 写操作：校验应答回显与请求数据一致
+        if (reqLen != 8) return -1;
+        if (memcmp(data, req + 2, 4) != 0) return -1;
+    }
+
+    if (respData && dataLen > 0) memcpy(respData, data, dataLen);
+    return (int)dataLen;
+}
+
+// 读位(1/2) / 寄存器(3/4)
+static int rtuTcpReadData(SOCKET sock, uint8_t slave, uint8_t func, int addr, int count,
+                          uint8_t* dest, size_t destBytes, int timeoutMs) {
+    uint8_t req[8];
+    req[0] = slave;
+    req[1] = func;
+    req[2] = (uint8_t)(addr >> 8);
+    req[3] = (uint8_t)(addr & 0xFF);
+    req[4] = (uint8_t)(count >> 8);
+    req[5] = (uint8_t)(count & 0xFF);
+    uint16_t crc = rtuCrc16(req, 6);
+    req[6] = (uint8_t)(crc & 0xFF);
+    req[7] = (uint8_t)(crc >> 8);
+
+    uint8_t resp[250];
+    int n = rtuTcpTransact(sock, slave, func, req, 8, resp, sizeof(resp), timeoutMs);
+    if (n < 0) return -1;
+    if ((size_t)n != destBytes) return -1;
+    if (n > 0) memcpy(dest, resp, n);
+    return count;
+}
+
+static int rtuTcpReadBits(SOCKET sock, uint8_t slave, uint8_t func, int addr, int count, uint8_t* dest, int timeoutMs) {
+    if (count <= 0 || count > 2000) return -1;
+    // 应答为打包位，需解包为"每通道一字节"，与 modbus_read_bits 语义一致
+    uint8_t packed[250];
+    size_t packedBytes = (size_t)((count + 7) / 8);
+    if (rtuTcpReadData(sock, slave, func, addr, count, packed, packedBytes, timeoutMs) == -1) return -1;
+    for (int i = 0; i < count; ++i) {
+        dest[i] = (packed[i / 8] >> (i % 8)) & 0x01;
+    }
+    return count;
+}
+
+static int rtuTcpReadRegisters(SOCKET sock, uint8_t slave, uint8_t func, int addr, int count, uint16_t* dest, int timeoutMs) {
+    if (count <= 0 || count > 125) return -1;
+    // 应答为大端字节流，逐寄存器转为主机序，与 modbus_read_registers 语义一致
+    uint8_t raw[250];
+    if (rtuTcpReadData(sock, slave, func, addr, count, raw, (size_t)count * 2, timeoutMs) == -1) return -1;
+    for (int i = 0; i < count; ++i) {
+        dest[i] = (uint16_t)((raw[2 * i] << 8) | raw[2 * i + 1]);
+    }
+    return count;
+}
+
+// 写单线圈(5) / 写单寄存器(6)
+static int rtuTcpWriteSingle(SOCKET sock, uint8_t slave, uint8_t func, int addr, int value, int timeoutMs) {
+    uint8_t req[8];
+    req[0] = slave;
+    req[1] = func;
+    req[2] = (uint8_t)(addr >> 8);
+    req[3] = (uint8_t)(addr & 0xFF);
+    if (func == 0x05) {
+        req[4] = value ? 0xFF : 0x00;
+        req[5] = 0x00;
+    } else {
+        req[4] = (uint8_t)(value >> 8);
+        req[5] = (uint8_t)(value & 0xFF);
+    }
+    uint16_t crc = rtuCrc16(req, 6);
+    req[6] = (uint8_t)(crc & 0xFF);
+    req[7] = (uint8_t)(crc >> 8);
+
+    uint8_t resp[8];
+    int n = rtuTcpTransact(sock, slave, func, req, 8, resp, sizeof(resp), timeoutMs);
+    return (n < 0) ? -1 : 1;
+}
+
 // 辅助函数：尝试重连设备
 bool attemptReconnect(uint8 deviceIndex) {
     if (!g_deviceConnectionKey.count(deviceIndex)) return false;
@@ -313,6 +587,25 @@ bool attemptReconnect(uint8 deviceIndex) {
     
     // 尝试重新连接
     std::lock_guard<std::mutex> lock(g_connectionMutexes[connectionKey]);
+    
+    // RTU-over-TCP：关闭旧 socket 并重新建立 TCP 连接
+    if (g_driverTypes[deviceIndex] == MODBUS_DRIVER_RTU_TCP) {
+        if (g_rtuTcpConnections.count(connectionKey)) {
+            auto& conn = g_rtuTcpConnections[connectionKey];
+            if (conn.sock != INVALID_SOCKET) {
+                closesocket(conn.sock);
+                conn.sock = INVALID_SOCKET;
+            }
+            conn.sock = rtuTcpConnect(conn.ip, conn.port, conn.timeoutMs > 0 ? conn.timeoutMs : 3000);
+            if (conn.sock != INVALID_SOCKET) {
+                g_connectionStates[deviceIndex] = ConnectionState::Connected;
+                g_consecutiveFailures[deviceIndex] = 0;
+                return true;
+            }
+        }
+        g_connectionStates[deviceIndex] = ConnectionState::Disconnected;
+        return false;
+    }
     
     // 先关闭旧连接
     modbus_close(ctx);
@@ -345,19 +638,33 @@ int queryModbusDI(uint8 deviceIndex) {
 
     std::lock_guard<std::mutex> lock(g_connectionMutexes[connectionKey]);
 
-    if (modbus_set_slave(ctx, _args.SlaveAddr) == -1) {
-        return -1;
-    }
-
     if (_args.DIReadAddr < 0 || _args.DIReadCount <= 0) return 0;
 
     auto _readData = g_readDIData[deviceIndex];
     int _readCount = -1;
     
-    if (_args.DIFuncCode == 0x01) {
-        _readCount = modbus_read_bits(ctx, _args.DIReadAddr, _args.DIReadCount, _readData);
-    } else if (_args.DIFuncCode == 0x02) {
-        _readCount = modbus_read_input_bits(ctx, _args.DIReadAddr, _args.DIReadCount, _readData);
+    if (g_driverTypes[deviceIndex] == MODBUS_DRIVER_RTU_TCP) {
+        // RTU-over-TCP：原始 RTU 帧
+        SOCKET sock = g_rtuTcpConnections[connectionKey].sock;
+        if (sock == INVALID_SOCKET) return -1;
+        // 缓冲区上限保护（g_readDIData 为 InputCount 字节，解包后每位一字节）
+        int diCount = _args.DIReadCount;
+        if (diCount > devInfo.InputCount) diCount = devInfo.InputCount;
+        if (_args.DIFuncCode == 0x01) {
+            _readCount = rtuTcpReadBits(sock, (uint8_t)_args.SlaveAddr, 0x01, _args.DIReadAddr, diCount, _readData, _args.TimeoutMs);
+        } else if (_args.DIFuncCode == 0x02) {
+            _readCount = rtuTcpReadBits(sock, (uint8_t)_args.SlaveAddr, 0x02, _args.DIReadAddr, diCount, _readData, _args.TimeoutMs);
+        }
+    }
+    else {
+        if (modbus_set_slave(ctx, _args.SlaveAddr) == -1) {
+            return -1;
+        }
+        if (_args.DIFuncCode == 0x01) {
+            _readCount = modbus_read_bits(ctx, _args.DIReadAddr, _args.DIReadCount, _readData);
+        } else if (_args.DIFuncCode == 0x02) {
+            _readCount = modbus_read_input_bits(ctx, _args.DIReadAddr, _args.DIReadCount, _readData);
+        }
     }
     
     if (_readCount == -1) return -1;
@@ -381,12 +688,20 @@ int queryModbusAI(uint8 deviceIndex) {
 
     std::lock_guard<std::mutex> lock(g_connectionMutexes[connectionKey]);
 
-    if (modbus_set_slave(ctx, _args.SlaveAddr) == -1) {
-        return -1;
-    }
-
     // 统一的多通道模式
     if (_args.channelConfigs.empty()) return 0;
+
+    bool useRtuTcp = (g_driverTypes[deviceIndex] == MODBUS_DRIVER_RTU_TCP);
+    SOCKET sock = INVALID_SOCKET;
+    if (useRtuTcp) {
+        sock = g_rtuTcpConnections[connectionKey].sock;
+        if (sock == INVALID_SOCKET) return -1;
+    }
+    else {
+        if (modbus_set_slave(ctx, _args.SlaveAddr) == -1) {
+            return -1;
+        }
+    }
     
     int totalRead = 0;
     for (const auto& pair : _args.channelConfigs) {
@@ -397,10 +712,20 @@ int queryModbusAI(uint8 deviceIndex) {
         uint16_t* channelBuffer = g_readAIData[deviceIndex] + channelIndex * 2;  // 每个通道最多2个寄存器
         int _readCount = -1;
         
-        if (config.funcCode == 0x03) {
-            _readCount = modbus_read_registers(ctx, config.address, regCount, channelBuffer);
-        } else if (config.funcCode == 0x04) {
-            _readCount = modbus_read_input_registers(ctx, config.address, regCount, channelBuffer);
+        if (useRtuTcp) {
+            // RTU-over-TCP：原始 RTU 帧
+            if (config.funcCode == 0x03) {
+                _readCount = rtuTcpReadRegisters(sock, (uint8_t)_args.SlaveAddr, 0x03, config.address, regCount, channelBuffer, _args.TimeoutMs);
+            } else if (config.funcCode == 0x04) {
+                _readCount = rtuTcpReadRegisters(sock, (uint8_t)_args.SlaveAddr, 0x04, config.address, regCount, channelBuffer, _args.TimeoutMs);
+            }
+        }
+        else {
+            if (config.funcCode == 0x03) {
+                _readCount = modbus_read_registers(ctx, config.address, regCount, channelBuffer);
+            } else if (config.funcCode == 0x04) {
+                _readCount = modbus_read_input_registers(ctx, config.address, regCount, channelBuffer);
+            }
         }
         
         if (_readCount != -1) {
@@ -536,8 +861,16 @@ void queryModbusRegistersThread(uint8 deviceIndex) {
             lock.unlock();
 
             std::lock_guard<std::mutex> lockConn(g_connectionMutexes[connectionKey]);
-            if (modbus_set_slave(ctx, _args.SlaveAddr) == -1) {
-                continue;
+            bool useRtuTcp = (g_driverTypes[deviceIndex] == MODBUS_DRIVER_RTU_TCP);
+            SOCKET sock = INVALID_SOCKET;
+            if (useRtuTcp) {
+                sock = g_rtuTcpConnections[connectionKey].sock;
+                if (sock == INVALID_SOCKET) continue;
+            }
+            else {
+                if (modbus_set_slave(ctx, _args.SlaveAddr) == -1) {
+                    continue;
+                }
             }
 
             for (const auto& task : tasks) {
@@ -547,7 +880,16 @@ void queryModbusRegistersThread(uint8 deviceIndex) {
                 }
                 
                 int ret = -1;
-                if (task.writeType == 5) {
+                if (useRtuTcp) {
+                    // RTU-over-TCP：原始 RTU 帧
+                    if (task.writeType == 5) {
+                        ret = rtuTcpWriteSingle(sock, (uint8_t)_args.SlaveAddr, 0x05, task.writeAddr, task.writeData == 0 ? 0 : 1, _args.TimeoutMs);
+                    }
+                    else if (task.writeType == 6) {
+                        ret = rtuTcpWriteSingle(sock, (uint8_t)_args.SlaveAddr, 0x06, task.writeAddr, task.writeData, _args.TimeoutMs);
+                    }
+                }
+                else if (task.writeType == 5) {
                     int _bitValue = task.writeData == 0 ? 0 : 1;
                     // 修复：task.writeAddr 已经包含偏移，不需要再次添加
                     // 降低重试次数，减少断线时的阻塞时间
@@ -631,17 +973,54 @@ IOUI_API int __stdcall OpenDevice(uint8 deviceIndex)
     if (defaultConfig.count("data_bit")) _dataBit = std::stoi(defaultConfig["data_bit"]);
     if (defaultConfig.count("stop_bit")) _stopBit = std::stoi(defaultConfig["stop_bit"]);
     if (defaultConfig.count("parity")) _parity = defaultConfig["parity"];
-    if (defaultConfig.count("tcp_port")) _tcpPort = std::stoi(defaultConfig["tcp_port"]);
+    // 端口安全解析：非数字/越界时保持默认值，避免 std::stoi 抛异常导致 OpenDevice 崩溃
+    auto parsePortSafe = [](const std::string& s, int defVal) -> int {
+        char* end = nullptr;
+        long v = strtol(s.c_str(), &end, 0);
+        return (end != s.c_str() && v >= 1 && v <= 65535) ? (int)v : defVal;
+    };
+    if (defaultConfig.count("tcp_port")) _tcpPort = parsePortSafe(defaultConfig["tcp_port"], _tcpPort);
+    // 通用性：未显式指定 tcp_port 时，对基于 TCP 的驱动（modbus_tcp / modbus_rtu_tcp）
+    // 兼容沿用 port= 作为 TCP 端口，保证两种 TCP 驱动配置写法一致
+    if (!defaultConfig.count("tcp_port") && _modbusDriver != "modbus_rtu" && defaultConfig.count("port")) {
+        _tcpPort = parsePortSafe(defaultConfig["port"], _tcpPort);
+    }
 
     std::string connectionKey;
+    int driverType = MODBUS_DRIVER_RTU;
     if (_modbusDriver == "modbus_rtu") connectionKey = "rtu_" + _port;
-    else if (_modbusDriver == "modbus_tcp") connectionKey = "tcp_" + _ip + ":" + std::to_string(_tcpPort);
+    else if (_modbusDriver == "modbus_tcp") { connectionKey = "tcp_" + _ip + ":" + std::to_string(_tcpPort); driverType = MODBUS_DRIVER_TCP; }
+    else if (_modbusDriver == "modbus_rtu_tcp") { connectionKey = "rtu_tcp_" + _ip + ":" + std::to_string(_tcpPort); driverType = MODBUS_DRIVER_RTU_TCP; }
     else return 0;
 
     modbus_t* ctx = nullptr;
     {
         std::lock_guard<std::mutex> lock(connectionMutex);
-        if (g_connectionMap.count(connectionKey)) {
+        if (driverType == MODBUS_DRIVER_RTU_TCP) {
+            // 共享的 RTU-over-TCP 原始 socket 连接
+            if (g_rtuTcpConnections.count(connectionKey)) {
+                g_rtuTcpRefCount[connectionKey]++;
+            }
+            else {
+                int connectTimeoutMs = 100;
+                if (defaultConfig.count("timeout_ms")) {
+                    connectTimeoutMs = std::stoi(defaultConfig["timeout_ms"]);
+                    if (connectTimeoutMs <= 0) connectTimeoutMs = 100;
+                }
+                RtuTcpConnection conn;
+                conn.ip = _ip;
+                conn.port = _tcpPort;
+                conn.timeoutMs = connectTimeoutMs;
+                conn.sock = rtuTcpConnect(_ip, _tcpPort, connectTimeoutMs);
+                if (conn.sock == INVALID_SOCKET) return 0;
+
+                g_rtuTcpConnections[connectionKey] = conn;
+                g_rtuTcpRefCount[connectionKey] = 1;
+                // 共享连接互斥锁（与 libmodbus 连接共用同一套锁）
+                g_connectionMutexes[connectionKey];
+            }
+        }
+        else if (g_connectionMap.count(connectionKey)) {
             ctx = g_connectionMap[connectionKey];
             g_connectionRefCount[connectionKey]++;
         }
@@ -668,6 +1047,8 @@ IOUI_API int __stdcall OpenDevice(uint8 deviceIndex)
     }
 
     g_deviceConnectionKey[deviceIndex] = connectionKey;
+    g_driverTypes[deviceIndex] = driverType;
+    // RTU-over-TCP 设备无真实 modbus 上下文；置空指针仅用于存在性检查
     g_ctxs[deviceIndex] = ctx;
 
     if (!g_args.count(deviceIndex)) {
@@ -747,8 +1128,17 @@ IOUI_API int __stdcall OpenDevice(uint8 deviceIndex)
     if (defaultConfig.count("max_consecutive_failures"))
         _args.MaxConsecutiveFailures = std::stoi(defaultConfig["max_consecutive_failures"]);
 
-    // 设置modbus超时
-    modbus_set_response_timeout(ctx, _args.TimeoutMs / 1000, (_args.TimeoutMs % 1000) * 1000);
+    // 设置modbus超时（RTU-over-TCP 使用原始 socket 超时，无需设置 libmodbus 超时）
+    if (driverType == MODBUS_DRIVER_RTU_TCP) {
+        // 与共享连接的读/写/重连线程互斥，避免并发访问 timeoutMs
+        std::lock_guard<std::mutex> lock(g_connectionMutexes[connectionKey]);
+        if (g_rtuTcpConnections.count(connectionKey)) {
+            g_rtuTcpConnections[connectionKey].timeoutMs = _args.TimeoutMs;
+        }
+    }
+    else if (ctx != nullptr) {
+        modbus_set_response_timeout(ctx, _args.TimeoutMs / 1000, (_args.TimeoutMs % 1000) * 1000);
+    }
 
     // 初始化连接状态和断线检测
     g_connectionStates[deviceIndex] = ConnectionState::Connected;
@@ -776,7 +1166,9 @@ IOUI_API int __stdcall CloseDevice(uint8 deviceIndex)
         }
     }
 
-    if (ctx == nullptr) return 0;
+    if (connectionKey.empty()) return 0;
+
+    bool useRtuTcp = (g_driverTypes[deviceIndex] == MODBUS_DRIVER_RTU_TCP);
 
     // 告诉线程停止运行
     g_stopFlags[deviceIndex].store(true);
@@ -793,7 +1185,22 @@ IOUI_API int __stdcall CloseDevice(uint8 deviceIndex)
 
     {
         std::lock_guard<std::mutex> lock(connectionMutex);
-        if (g_connectionRefCount.count(connectionKey)) {
+        if (useRtuTcp) {
+            // 释放共享的 RTU-over-TCP socket 连接
+            if (g_rtuTcpRefCount.count(connectionKey)) {
+                g_rtuTcpRefCount[connectionKey]--;
+                if (g_rtuTcpRefCount[connectionKey] <= 0) {
+                    if (g_rtuTcpConnections.count(connectionKey) &&
+                        g_rtuTcpConnections[connectionKey].sock != INVALID_SOCKET) {
+                        closesocket(g_rtuTcpConnections[connectionKey].sock);
+                    }
+                    g_rtuTcpConnections.erase(connectionKey);
+                    g_rtuTcpRefCount.erase(connectionKey);
+                    g_connectionMutexes.erase(connectionKey);
+                }
+            }
+        }
+        else if (g_connectionRefCount.count(connectionKey)) {
             g_connectionRefCount[connectionKey]--;
             if (g_connectionRefCount[connectionKey] <= 0) {
                 modbus_close(ctx);
@@ -804,6 +1211,7 @@ IOUI_API int __stdcall CloseDevice(uint8 deviceIndex)
             }
         }
         g_deviceConnectionKey.erase(deviceIndex);
+        g_driverTypes.erase(deviceIndex);
     }
 
     delete[] g_readAIData[deviceIndex];
