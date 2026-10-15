@@ -27,6 +27,11 @@
 
 namespace dh = DevelopHelper;
 
+// 插件声明的通道数 —— 播控联动用到 DO[64..68] / DI[64..73], 必须同步抬高,
+// 否则宿主按声明分配缓冲区, 那些位根本不会被读写 (静默失效)。
+static constexpr int YDL_OUTPUT_COUNT = 66;  // DO[0..65]
+static constexpr int YDL_INPUT_COUNT  = 74;  // DI[0..73]
+
 DeviceInfo devInfo;
 std::map<uint8, ioui::PluginChannelBinding> g_channelBindings;
 
@@ -37,8 +42,8 @@ IOUI_API DeviceInfo* IOUI_CALL Initialize()
     // 统一日志: 初始化一次 (幂等), 落点 <DLL目录>/Logs/MP-YDL.log
     IOUI::Log::Init("MP-YDL");
 
-    devInfo.InputCount = 64;
-    devInfo.OutputCount = 64;
+    devInfo.InputCount = YDL_INPUT_COUNT;
+    devInfo.OutputCount = YDL_OUTPUT_COUNT;
     // AD 域必须非 0, 否则宿主 ExternalIO 会跳过 GetDeviceAD (if (axisCount > 0)),
     // 使 AD[5] 成为永远读不到的死代码 (声明与实现/文档矛盾)。
     // 统一协议把"平台姿态实际值域"定义为 AD[0..15], 这里按该块声明。
@@ -105,11 +110,11 @@ IOUI_API int IOUI_CALL CloseDevice(uint8 deviceIndex)
 // ========== Digital Output Control ==========
 // Standard motion-channel-v1 ABI:
 //   DO[6]   : z/heave → Cylinder HeightRatioList (0..1000 → 0.0..1.0)
-//   DO[16]  : water    → PlatformEffect Water
-//   DO[18]  : wind     → PlatformEffect Wind
+//   DO[16]  : water    ┐
+//   DO[18]  : wind     ├─ 合并为一条 CustomMixEffect (打包下发, 见下)
+//   DO[24]  : scent    ┘
 //   DO[20]  : hot      → PlatformEffect Hot
 //   DO[22]  : vibrate  → PlatformEffect RoadFeelShake
-//   DO[24]  : scent    → CustomMixEffect SmellOpen
 //   DO[48]  : shoot    → PlatformEffect Shoot  (hw_aux_1, 游戏动作)
 //   DO[49]  : action   → PlatformEffect Action  (hw_aux_2, 游戏动作)
 // Heartbeat: 自动 1s 间隔，无需 DO 控制
@@ -123,17 +128,57 @@ static constexpr int CH_SCENT   = 24;
 static constexpr int CH_SHOOT   = 48;  // hw_aux_1
 static constexpr int CH_ACTION  = 49;  // hw_aux_2
 
-// 环境特效通道 (环境特效域)
-static const char* envEffectNames[] = {
-    "Water",         // [0] CH_WATER
-    "Wind",          // [1] CH_WIND
-    "Hot",           // [2] CH_HOT
-    "RoadFeelShake", // [3] CH_VIBRATE
+// ---- 播控联动 (厂商私有扩展区 DO[64+], 见统一通道协议 §3.4) ----
+//
+// 影动力要求播控端收到**游戏端就绪**后才进入控制态 (原厂协议 §5.2 "必需")。
+// 按 IOHUB 既有约定, 这里**一个通道就是一条命令**, 不搞"每个状态占一个通道":
+//   写非 0 → 发对应 GameState; 发送完该通道回读即复位 (output_hold=false 语义)。
+// 因此作者写一次就是一条报文, 不需要先拉低再拉高。
+static constexpr int CH_GAME_READY = 64;  // → GameState=Ready     (协议 §5.2 的"游戏端就绪")
+static constexpr int CH_GAME_OVER  = 65;  // → GameState=GameOver  (播控端据此结算)
+
+struct GameStateChannel {
+    int channel;
+    const char* state;
 };
-static constexpr int envEffectChannels[] = {
-    CH_WATER, CH_WIND, CH_HOT, CH_VIBRATE
+
+static const GameStateChannel gameStateChannels[] = {
+    { CH_GAME_READY, "Ready"    },
+    { CH_GAME_OVER,  "GameOver" },
 };
-static constexpr int ENV_EFFECT_COUNT = 4;
+static constexpr int GAME_STATE_CHANNEL_COUNT = 2;
+
+// ---- 播控端回发状态 (DI[64..72], one-hot) ----
+//
+// 与上方输出通道严格分开: 这里回读的是**播控端发来的** GameState, 不是我们刚发的。
+// 若拿 currentGameState 当源, 会把自身发送读成"平台已回复", 形成自环。
+static const char* platformStateNames[] = {
+    "NULL", "Opening", "Idle", "Prepare", "Ready",
+    "Playing", "Pause", "GameOver", "GameClose",
+};
+static constexpr int PLATFORM_STATE_COUNT = 9;
+static constexpr int DI_PLATFORM_STATE_BASE = 64;  // DI[64..72]
+static constexpr int DI_GAME_PARAM_RECEIVED = 73;
+
+// ---- 打包下发的一组: 风扇 / 水 / 香味 ----
+//
+// 影动力协议要求这三者**一次性合并下发**(原厂约束): 它们本来就是同一个"混合特效"语义,
+// 官方为此提供了 `CustomMixEffect` —— 一条报文本就同时携带 FanStrength/WaterOpen/SmellOpen。
+// 旧实现按通道各发一条 (风 → PlatformEffect Wind、水 → PlatformEffect Water、
+// 香 → CustomMixEffect), 同一 tick 内三条报文互相覆盖, 现场表现为"开了又被关掉"。
+// 现在这三者任一变化时, 只用本 tick 的完整意图发**一条** CustomMixEffect。
+static constexpr int MIX_CHANNELS[] = { CH_WIND, CH_WATER, CH_SCENT };
+static constexpr int MIX_CHANNEL_COUNT = 3;
+
+// ---- 逐个下发的特效 (各自独立 EffectType, 不属于混合特效语义) ----
+static const char* soloEffectNames[] = {
+    "Hot",           // [0] CH_HOT
+    "RoadFeelShake", // [1] CH_VIBRATE
+};
+static constexpr int soloEffectChannels[] = {
+    CH_HOT, CH_VIBRATE
+};
+static constexpr int SOLO_EFFECT_COUNT = 2;
 
 // 游戏动作通道 (硬件扩展域)
 static const char* gameActionNames[] = {
@@ -145,8 +190,21 @@ static constexpr int gameActionChannels[] = {
 };
 static constexpr int GAME_ACTION_COUNT = 2;
 
-static short prevDO[64] = {};
+static short prevDO[YDL_OUTPUT_COUNT] = {};
 static short lastHeave = 0;
+
+/// DO 值 → 风扇强度 (0..1)。
+/// 与旧 SendPlatformEffect 的换算保持一致: 1 表示"开"(满强度), >1 才当作百分比强度。
+static float WindToFanStrength(short doValue)
+{
+    if (doValue == 0)
+        return 0.0f;
+    int abs = std::abs(static_cast<int>(doValue));
+    if (abs <= 1)
+        return 1.0f;
+    float ratio = abs / 100.0f;
+    return ratio > 1.0f ? 1.0f : ratio;
+}
 
 IOUI_API int IOUI_CALL SetDeviceDO(uint8 deviceIndex, short* InDOStatus)
 {
@@ -161,24 +219,37 @@ IOUI_API int IOUI_CALL SetDeviceDO(uint8 deviceIndex, short* InDOStatus)
         lastHeave = InDOStatus[CH_HEAVE];  // 记录实际值供 AD[5] 回读
     }
 
-    // ---- 环境特效通道 (环境特效域) ----
-    for (int i = 0; i < ENV_EFFECT_COUNT; ++i)
+    // ---- 混合特效 (风扇 / 水 / 香味): 任一变化 → 只发一条 CustomMixEffect ----
+    // 用 InDOStatus 现算三者, 而不是靠"记住上一次" —— SetDeviceDO 拿到的本来就是完整意图,
+    // 这样即使其中一路从未变过, 合并报文里也带着它当前正确的值, 不会把它关掉。
+    bool mixChanged = false;
+    for (int i = 0; i < MIX_CHANNEL_COUNT; ++i)
     {
-        int ch = envEffectChannels[i];
+        int ch = MIX_CHANNELS[i];
+        if (InDOStatus[ch] != prevDO[ch])
+        {
+            mixChanged = true;
+            break;
+        }
+    }
+    if (mixChanged)
+    {
+        YDLDevice::Instance().SendMixEffect(
+            WindToFanStrength(InDOStatus[CH_WIND]),
+            InDOStatus[CH_WATER] != 0,
+            InDOStatus[CH_SCENT] != 0);
+    }
+
+    // ---- 其余环境特效: 逐个下发 (Hot / RoadFeelShake) ----
+    for (int i = 0; i < SOLO_EFFECT_COUNT; ++i)
+    {
+        int ch = soloEffectChannels[i];
         if (InDOStatus[ch] != prevDO[ch])
         {
             bool isOpen = (InDOStatus[ch] != 0);
             int intensity = isOpen ? std::abs(static_cast<int>(InDOStatus[ch])) : 0;
-            YDLDevice::Instance().SendPlatformEffect(envEffectNames[i], isOpen, intensity);
+            YDLDevice::Instance().SendPlatformEffect(soloEffectNames[i], isOpen, intensity);
         }
-    }
-
-    // ---- scent via CustomMixEffect ----
-    if (InDOStatus[CH_SCENT] != prevDO[CH_SCENT])
-    {
-        bool smellOpen = (InDOStatus[CH_SCENT] != 0);
-        // 只切香味; 风扇/水状态由 SendSmellEffect 自动带上, 避免被覆盖
-        YDLDevice::Instance().SendSmellEffect(smellOpen);
     }
 
     // ---- 游戏动作通道 (硬件扩展域) ----
@@ -193,6 +264,24 @@ IOUI_API int IOUI_CALL SetDeviceDO(uint8 deviceIndex, short* InDOStatus)
         }
     }
 
+    // ---- 播控联动: 游戏状态宣告 ----
+    //
+    // 协议 §5.2 把状态同步列为"必需"。这里提供**原语**: 由作者在 .motion 里决定何时宣告 ——
+    // 插件不自作时序判断 (那会把"编排"和"平台握手"耦合成一个不可调试的黑盒)。
+    //
+    // 触发语义: 值**变化**到非 0 时发一条; 发送完该通道回读即复位 (见 GetDeviceDO)。
+    // 不逐帧重发 —— 宿主每帧强制全量推 DO (FlushDO @60fps), 若按"非 0 即发"会让
+    // 一个保持住的通道 60Hz 重发。
+    for (int i = 0; i < GAME_STATE_CHANNEL_COUNT; ++i)
+    {
+        const auto& entry = gameStateChannels[i];
+        if (InDOStatus[entry.channel] == 0 || InDOStatus[entry.channel] == prevDO[entry.channel])
+            continue;
+
+        YDLDevice::Instance().SendGameState(entry.state);
+        MP_YDL_LOGI("YDL game-state out: ch=%d %s\n", entry.channel, entry.state);
+    }
+
     // save previous state
     std::memcpy(prevDO, InDOStatus, sizeof(prevDO));
 
@@ -202,7 +291,17 @@ IOUI_API int IOUI_CALL SetDeviceDO(uint8 deviceIndex, short* InDOStatus)
 IOUI_API int IOUI_CALL GetDeviceDO(uint8 deviceIndex, short* OutDOStatus)
 {
     // DO readback: return last sent values
-    std::memcpy(OutDOStatus, prevDO, sizeof(short) * 64);
+    std::memcpy(OutDOStatus, prevDO, sizeof(short) * YDL_OUTPUT_COUNT);
+
+    // 播控联动的两条命令通道**发送完即复位** (IOHUB output_hold=false 语义):
+    // 回读恒为 0, 于是"这一位是瞬时触发"这件事对宿主与作者都是可见的 ——
+    // 而不是留在 1 上让人以为它是个持续状态。
+    //
+    // 注意复位的是**回读**, 不是比较状态: 比较状态若一并归零, 宿主每帧强制全量推 DO
+    // (FlushDO @60fps) 会让保持住的通道 60Hz 重发。
+    for (int i = 0; i < GAME_STATE_CHANNEL_COUNT; ++i)
+        OutDOStatus[gameStateChannels[i].channel] = 0;
+
     return 1;
 }
 
@@ -254,16 +353,36 @@ IOUI_API int IOUI_CALL GetDeviceDI(uint8 deviceIndex, BYTE* OutDIStatus)
     OutDIStatus[62] = (ks & (1U << 9)) ? 1 : 0;  // Fire
     OutDIStatus[63] = (ks & (1U << 10)) ? 1 : 0; // Skill
 
+    // ---- 播控联动: 播控端**回发**的游戏状态 (DI[64..72], one-hot) ----
+    //
+    // 源必须是 GetPlatformGameState (只由入站写), 不能用 GetGameState ——
+    // 后者含本端刚发出的状态, 编排层读它会永远看到"平台已回复"。
+    {
+        auto& ydl = YDLDevice::Instance();
+        std::string platformState = ydl.GetPlatformGameState();
+        for (int i = 0; i < PLATFORM_STATE_COUNT; ++i)
+        {
+            OutDIStatus[DI_PLATFORM_STATE_BASE + i] =
+                (platformState == platformStateNames[i]) ? 1 : 0;
+        }
+        OutDIStatus[DI_GAME_PARAM_RECEIVED] = ydl.IsGameParaReceived() ? 1 : 0;
+    }
+
     // 变化时打印宿主实际读到的 DI (证明安全/按键状态位按预期输出; 供自动化闭环断言)
     {
         static std::mutex diLogMutex;
         static std::string lastDiLog;
-        char buf[160];
+        char buf[256];
+        // 播控联动回读位一并打印 —— 否则"平台是否回发过状态"在日志里看不见,
+        // 现场只能靠猜 (这正是本轮要消灭的那类不可观测)。
+        std::string platformState = YDLDevice::Instance().GetPlatformGameState();
         std::snprintf(buf, sizeof(buf),
-            "DI[0]=%d DI[5]=%d DI[7]=%d DI[46]=%d keys56..63=%d%d%d%d%d%d%d%d",
+            "DI[0]=%d DI[5]=%d DI[7]=%d DI[46]=%d keys56..63=%d%d%d%d%d%d%d%d "
+            "platform=%s param_recv=%d",
             OutDIStatus[0], OutDIStatus[5], OutDIStatus[7], OutDIStatus[46],
             OutDIStatus[56], OutDIStatus[57], OutDIStatus[58], OutDIStatus[59],
-            OutDIStatus[60], OutDIStatus[61], OutDIStatus[62], OutDIStatus[63]);
+            OutDIStatus[60], OutDIStatus[61], OutDIStatus[62], OutDIStatus[63],
+            platformState.c_str(), OutDIStatus[DI_GAME_PARAM_RECEIVED]);
         std::lock_guard<std::mutex> lock(diLogMutex);
         if (buf != lastDiLog)
         {

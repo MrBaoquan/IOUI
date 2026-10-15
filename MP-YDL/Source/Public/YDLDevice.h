@@ -94,6 +94,8 @@ public:
     void SendHeartbeat();
     void SendGameState(const std::string& state);
     void SendPlatformEffect(const std::string& effectType, bool isOpen, int intensity = 0, const std::string& customFlagID = "");
+    /// 打包下发风扇/水/香味 —— 影动力协议要求这三者一次性合并发送 (官方 CustomMixEffect)。
+    /// 只改其中一项时也要把另外两项的当前值带上, 否则会把它们关掉。
     void SendMixEffect(float fanStrength, bool waterOpen, bool smellOpen);
     /// 只切换香味, 自动带上当前风扇/水状态 (避免把已开的风扇/水覆盖掉)。
     void SendSmellEffect(bool smellOpen);
@@ -112,6 +114,17 @@ public:
     std::string GetGameState() const;
     int GetCurrentCoins() const;
     int GetNeedCoins() const;
+
+    /// 播控端**回发**的游戏状态。
+    ///
+    /// <para>与 <see cref="GetGameState"/> 的区别很关键: 后者是"本端最后一次**发出**的状态"
+    /// (SendGameState 也会写它), 拿它做输入通道等于把自己发的读回来 —— 看起来对, 实际是自环。
+    /// 本方法只反映**收到**的状态, 专门用于 DI 回读。</para>
+    std::string GetPlatformGameState() const;
+    /// 是否已收到过播控端的 GamePara 应答。
+    bool IsGameParaReceived() const;
+    /// 播控端应答里的设备编号 (未收到返回 -1)。
+    int GetPlatformDeviceId() const;
 
     // Config getters
     std::string GetRemoteIP() const { return remoteIP; }
@@ -188,6 +201,19 @@ private:
     int currentCoins = 0;
     int needCoins = 0;
 
+    // ---- 播控端**回发**的观测值 (只由入站写; 与 currentGameState 严格分开) ----
+    //
+    // 为什么要另存一份: currentGameState 被 SendGameState 与入站处理**同时写**,
+    // 用它做 DI 回读会把"我们刚发的"当成"播控端回的", 形成自环 —— 编排层据此判断
+    // "平台已开始"会永远为真。这里只记入站, 才是真实的对方状态。
+    std::atomic<bool> platformStateSeen_{false};
+    std::string platformGameState_{YDLGameState::NULL_STATE}; // 由回调线程写, 读取方按快照用
+    mutable std::mutex platformStateMutex_;
+
+    // GamePara 应答观测 (协议 §5.1/§6.1: 游戏端请求, 播控端用同一 Cmd 回参数)
+    std::atomic<bool> gameParaReceived_{false};
+    std::atomic<int> platformDeviceId_{-1};
+
     // Callback
     OnMessageReceivedDelegate messageCallback;
     std::mutex callbackMutex;
@@ -206,7 +232,7 @@ private:
     bool cylinderDirty = false;
     int cylinderIntervalMs = 50;
 
-    // 混合特效需要带上"当前"风扇/水状态, 否则会把手动开的风扇/水覆盖掉
+    // 混合特效整组状态 (协议要求一次带上三项, 见 SendMixEffect)
     float lastFanStrength = 0.0f;
     bool lastWaterOpen = false;
 

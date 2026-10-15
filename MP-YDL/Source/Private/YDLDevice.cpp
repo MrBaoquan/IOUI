@@ -249,6 +249,16 @@ void YDLDevice::Exit()
     sendFault_.store(false);
     lastRecvMs_.store(0);
     lastSendMs_.store(0);
+
+    // 播控端回发观测同样清零 —— 否则重开设备后 DI 还报着上一会话的状态,
+    // 编排层会误以为"平台已回复"。
+    {
+        std::lock_guard<std::mutex> lock(platformStateMutex_);
+        platformGameState_ = YDLGameState::NULL_STATE;
+        platformStateSeen_.store(false);
+    }
+    gameParaReceived_.store(false);
+    platformDeviceId_.store(-1);
     {
         std::lock_guard<std::mutex> lock(statusLogMutex_);
         lastStatusLog_.clear();
@@ -515,6 +525,11 @@ void YDLDevice::SendPlatformEffect(const std::string& effectType, bool isOpen, i
 
 void YDLDevice::SendMixEffect(float fanStrength, bool waterOpen, bool smellOpen)
 {
+    // 记住风扇/水: 混合特效是"整组状态"语义, 只改其中一项时也必须把另外两项的当前值带上,
+    // 否则改香味会把已开的风扇/水关掉。
+    lastFanStrength = fanStrength;
+    lastWaterOpen = waterOpen;
+
     std::ostringstream oss;
     oss << "{\"EffectType\":\"CustomMixEffect\",\"EffectData\":{\"FanStrength\":" << fanStrength
         << ",\"WaterOpen\":" << (waterOpen ? "true" : "false")
@@ -679,6 +694,24 @@ void YDLDevice::HandleReceivedMessage(const std::string& content)
             std::string st;
             if (TryGetJsonString(para, "GameState", st))
                 currentGameState = st;
+
+            // 另存一份"播控端回发的状态" —— 只由本处写, 供 DI 回读。
+            // currentGameState 会被 SendGameState 写, 拿它做输入通道是自环。
+            {
+                std::lock_guard<std::mutex> lock(platformStateMutex_);
+                platformGameState_ = st.empty() ? currentGameState : st;
+                platformStateSeen_.store(true);
+            }
+        }
+        else if (cmd == YDLCmd::GamePara)
+        {
+            // 协议 §5.1/§6.1: 游戏端请求参数, 播控端用同一 Cmd 回参数。
+            // 旧实现完全忽略它 —— 于是 DeviceID 等参数永远拿不到, 也无从判断播控端是否应答过。
+            long deviceId = 0;
+            if (TryGetJsonInt(para, "DeviceID", deviceId))
+                platformDeviceId_.store(static_cast<int>(deviceId));
+
+            gameParaReceived_.store(true);
         }
 
         // Push event to host immediately
@@ -710,6 +743,22 @@ unsigned int YDLDevice::GetKeyState() const
 std::string YDLDevice::GetGameState() const
 {
     return currentGameState;
+}
+
+std::string YDLDevice::GetPlatformGameState() const
+{
+    std::lock_guard<std::mutex> lock(platformStateMutex_);
+    return platformGameState_;
+}
+
+bool YDLDevice::IsGameParaReceived() const
+{
+    return gameParaReceived_.load();
+}
+
+int YDLDevice::GetPlatformDeviceId() const
+{
+    return platformDeviceId_.load();
 }
 
 int YDLDevice::GetCurrentCoins() const
