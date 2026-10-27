@@ -15,7 +15,7 @@
   与协议角色不符, 现场表现为互通不上。
 -->
 <MPRoot>
-  <YDLDevice>
+  <YDLDevice safeStopMarginMs="250" safeStopRate="0.5">
     <UDP ip="127.0.0.1" port="30120" localPort="30121" />
   </YDLDevice>
 </MPRoot>

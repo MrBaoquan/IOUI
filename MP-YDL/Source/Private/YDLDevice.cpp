@@ -12,6 +12,8 @@
 #include <sstream>
 #include <iostream>
 #include <chrono>
+#include <cmath>
+#include <algorithm>
 
 // 统一插件日志 (落点见 IOUILog.hpp)
 #define YDL_LOGI(...) IOUI_LOGI(__VA_ARGS__)
@@ -97,6 +99,24 @@ int YDLDevice::InitDevice(int devID)
             return 0;
         }
 
+        if (xml_attribute<>* aMargin = dev->first_attribute("safeStopMarginMs"))
+        {
+            int parsed = std::atoi(aMargin->value());
+            configuredSafeStopMarginMs_ = parsed < 0 ? 0 : (parsed > 60000 ? 60000 : parsed);
+        }
+        else if (xml_attribute<>* aLegacySettle = dev->first_attribute("safeStopSettleMs"))
+        {
+            // Backward compatibility: older configs treated this as the entire settle time.
+            int parsed = std::atoi(aLegacySettle->value());
+            configuredSafeStopMarginMs_ = parsed < 0 ? 0 : (parsed > 60000 ? 60000 : parsed);
+        }
+        if (xml_attribute<>* aRate = dev->first_attribute("safeStopRate"))
+        {
+            float parsed = static_cast<float>(std::atof(aRate->value()));
+            if (parsed > 0.0f)
+                configuredSafeStopRate_ = parsed;
+        }
+
         // Read UDP config
         xml_node<>* udpNode = dev->first_node("UDP");
         if (udpNode)
@@ -151,6 +171,18 @@ int YDLDevice::InitDevice(int devID)
 
         // Start receive thread
         recvExit_ = false;
+        safeStopThreadExit_ = false;
+        safeStopLatched_.store(false);
+        {
+            std::lock_guard<std::mutex> lock(safeStopMutex_);
+            safeStopPending_ = false;
+            safeStopGeneration_ = 0;
+            safeStopRampMs_ = 0;
+            safeStopEstimatedMs_ = configuredSafeStopMarginMs_;
+            safeStopStartValue_ = 0.0f;
+            safeStopSafeValue_ = 0.0f;
+            safeStopReason_.clear();
+        }
         recvThread_ = std::thread(&YDLDevice::ReceiveLoop, this);
         started = true;
 
@@ -192,32 +224,419 @@ void YDLDevice::CylinderLoop()
             break;
 
         std::vector<float> toSend;
+        std::vector<float> lastSent;
         {
             std::lock_guard<std::mutex> lock(cylinderMutex);
             if (!cylinderDirty)
                 continue;
             toSend = pendingCylinder;
+            lastSent = lastSentCylinder;
             cylinderDirty = false;
         }
-        if (toSend == lastSentCylinder)
+        if (toSend == lastSent)
             continue;
 
-        std::ostringstream oss;
-        oss << "{\"HeightRatioList\":[";
-        for (size_t i = 0; i < toSend.size(); ++i)
-        {
-            if (i > 0) oss << ",";
-            oss << toSend[i];
-        }
-        oss << "]}";
-        std::string msg = BuildNetMsgJson(YDLCmd::Cylinder, oss.str());
-        SendToRemote(msg.c_str(), static_cast<int>(msg.size()));
-        lastSentCylinder = toSend;
+        // SafeStop 与普通电缸帧共用发送锁；锁内会再次检查 latch，
+        // 防止"检查后、发送前"插入的旧目标帧越过安全帧。
+        if (safeStopLatched_.load())
+            continue;
+        SendCylinderImmediate(toSend);
     }
 }
 
+bool YDLDevice::SendCylinderImmediate(const std::vector<float>& heights)
+{
+    std::lock_guard<std::mutex> sendLock(cylinderSendMutex);
+
+    // After latch, ordinary targets are dropped. The safety batch is the only
+    // writer allowed through this gate.
+    if (safeStopLatched_.load() && !safeFrameInProgress_.load())
+        return false;
+
+    std::ostringstream oss;
+    oss << "{\"HeightRatioList\":[";
+    for (size_t i = 0; i < heights.size(); ++i)
+    {
+        if (i > 0) oss << ",";
+        oss << heights[i];
+    }
+    oss << "]}";
+    std::string msg = BuildNetMsgJson(YDLCmd::Cylinder, oss.str());
+    if (!SendToRemote(msg.c_str(), static_cast<int>(msg.size())))
+        return false;
+
+    std::lock_guard<std::mutex> lock(cylinderMutex);
+    lastSentCylinder = heights;
+    return true;
+}
+void YDLDevice::SetSafeStateCallback(SafeStateCallback callback)
+{
+    std::lock_guard<std::mutex> lock(safeStopMutex_);
+    safeStateCallback_ = std::move(callback);
+}
+
+bool YDLDevice::SendSafeStopInitialFrames(float initialCylinder)
+{
+    std::lock_guard<std::recursive_mutex> outputLock(outputWriteMutex_);
+    safeFrameInProgress_.store(true);
+    safeStopLatched_.store(true);
+
+    initialCylinder = (std::max)(0.0f, (std::min)(1.0f, initialCylinder));
+
+    // Drop the queued ordinary target. The initial safety frame echoes the latest
+    // known current target; subsequent cylinder motion is emitted only by the
+    // controlled SafeStop ramp below.
+    {
+        std::lock_guard<std::mutex> lock(cylinderMutex);
+        pendingCylinder = { initialCylinder };
+        cylinderDirty = false;
+    }
+
+    const bool cylinderSent = SendCylinderImmediate({ initialCylinder });
+    const bool mixSent = SendMixEffect(0.0f, false, false);
+    const bool hotSent = SendPlatformEffect(YDLEffectType::Hot, false, 0);
+    const bool roadSent = SendPlatformEffect(YDLEffectType::RoadFeelShake, false, 0);
+    const bool shootSent = SendPlatformEffect(YDLEffectType::Shoot, false, 0);
+    const bool actionSent = SendPlatformEffect(YDLEffectType::Action, false, 0);
+    const bool stateSent = SendGameState(YDLGameState::Pause);
+
+    safeFrameInProgress_.store(false);
+    const bool allSent = cylinderSent && mixSent && hotSent && roadSent && shootSent && actionSent && stateSent;
+    if (allSent)
+    {
+        YDL_LOGI("MP-YDL SafeStop: initial safety frames sent (cylinder=%.3f, effects=off, state=Pause)\n",
+                 initialCylinder);
+    }
+    else
+    {
+        YDL_LOGE("MP-YDL SafeStop: initial safety frame send failed; latch remains active "
+                 "(cylinder=%d mix=%d hot=%d road=%d shoot=%d action=%d state=%d)\n",
+                 cylinderSent ? 1 : 0, mixSent ? 1 : 0, hotSent ? 1 : 0,
+                 roadSent ? 1 : 0, shootSent ? 1 : 0, actionSent ? 1 : 0,
+                 stateSent ? 1 : 0);
+    }
+    return allSent;
+}
+
+bool YDLDevice::SendSafeStopRampFrame(float cylinderRatio)
+{
+    std::lock_guard<std::recursive_mutex> outputLock(outputWriteMutex_);
+    cylinderRatio = (std::max)(0.0f, (std::min)(1.0f, cylinderRatio));
+    safeFrameInProgress_.store(true);
+    const bool sent = SendCylinderImmediate({ cylinderRatio });
+    safeFrameInProgress_.store(false);
+    return sent;
+}
+
+YDLDevice::SafeStopResult YDLDevice::EnterSafeStop(const SafeStopRequest& request)
+{
+    SafeStopResult result;
+    result.safeValue = (std::max)(0.0f, (std::min)(1.0f, request.safeValue));
+
+    if (!started)
+    {
+        result.errorCode = "device_not_ready";
+        return result;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(safeStopMutex_);
+        if (request.generation > 0 && safeStopGeneration_ > 0)
+        {
+            if (request.generation == safeStopGeneration_)
+            {
+                if (safeStopPending_ || safeStopCompleted_)
+                {
+                    result.accepted = true;
+                    result.rampMs = safeStopRampMs_;
+                    result.estimatedMs = safeStopEstimatedMs_;
+                    result.startValue = safeStopStartValue_;
+                    result.safeValue = safeStopSafeValue_;
+                }
+                else
+                {
+                    result.errorCode = "safe_stop_not_completed";
+                }
+                return result;
+            }
+            if (request.generation < safeStopGeneration_)
+            {
+                result.errorCode = "generation_not_newer";
+                return result;
+            }
+            if (!safeStopCleared_)
+            {
+                result.errorCode = "safe_stop_not_cleared";
+                return result;
+            }
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(cylinderMutex);
+        if (cylinderDirty && !pendingCylinder.empty())
+            result.startValue = pendingCylinder.front();
+        else if (!lastSentCylinder.empty())
+            result.startValue = lastSentCylinder.front();
+        else
+            result.startValue = 0.0f;
+    }
+    result.startValue = (std::max)(0.0f, (std::min)(1.0f, result.startValue));
+
+    const float rate = request.safeStopRate > 0.0f
+        ? request.safeStopRate
+        : configuredSafeStopRate_;
+    const float travel = std::abs(result.startValue - result.safeValue);
+    result.rampMs = rate > 0.0f
+        ? static_cast<int>(std::ceil((travel / rate) * 1000.0f))
+        : 0;
+    if (result.rampMs < 0) result.rampMs = 0;
+
+    int estimatedMs = result.rampMs + configuredSafeStopMarginMs_;
+    if (request.minimumSettleMs > estimatedMs)
+        estimatedMs = request.minimumSettleMs;
+    if (estimatedMs < 0) estimatedMs = 0;
+    if (estimatedMs > 60000) estimatedMs = 60000;
+    result.estimatedMs = estimatedMs;
+
+    if (!SendSafeStopInitialFrames(result.startValue))
+    {
+        {
+            std::lock_guard<std::mutex> lock(safeStopMutex_);
+            safeStopPending_ = false;
+            safeStopCompleted_ = false;
+            safeStopCleared_ = false;
+            safeStopReason_ = request.reason;
+        }
+        safeStopCv_.notify_all();
+        result.errorCode = "safe_frames_failed";
+        YDL_LOGE("MP-YDL SafeStop rejected generation=%d: initial safety frames were not sent\n",
+                 request.generation);
+        return result;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(safeStopMutex_);
+        safeStopPending_ = true;
+        safeStopCompleted_ = false;
+        safeStopCleared_ = false;
+        safeStopGeneration_ = request.generation;
+        safeStopStartMs_ = NowMs();
+        safeStopRampMs_ = result.rampMs;
+        safeStopEstimatedMs_ = result.estimatedMs;
+        safeStopStartValue_ = result.startValue;
+        safeStopSafeValue_ = result.safeValue;
+        safeStopReason_ = request.reason;
+
+        if (!safeStopThread_.joinable())
+        {
+            safeStopThreadExit_ = false;
+            safeStopThread_ = std::thread(&YDLDevice::SafeStopLoop, this);
+        }
+    }
+    safeStopCv_.notify_all();
+    result.accepted = true;
+    YDL_LOGI("MP-YDL SafeStop accepted generation=%d start=%.3f safe=%.3f rate=%.3f rampMs=%d estimatedMs=%d\n",
+             request.generation, result.startValue, result.safeValue, rate,
+             result.rampMs, result.estimatedMs);
+    return result;
+}
+bool YDLDevice::ClearSafeStop(int generation, bool* alreadyCleared, std::string* errorCode)
+{
+    if (alreadyCleared) *alreadyCleared = false;
+    if (errorCode) errorCode->clear();
+    if (generation <= 0)
+    {
+        if (errorCode) *errorCode = "invalid_generation";
+        return false;
+    }
+
+    std::lock_guard<std::recursive_mutex> outputLock(outputWriteMutex_);
+    std::lock_guard<std::mutex> lock(safeStopMutex_);
+    if (safeStopGeneration_ <= 0)
+    {
+        if (errorCode) *errorCode = "no_active_safe_stop";
+        return false;
+    }
+    if (generation != safeStopGeneration_)
+    {
+        if (errorCode) *errorCode = "generation_mismatch";
+        return false;
+    }
+    if (safeStopPending_)
+    {
+        if (errorCode) *errorCode = "safe_stop_in_progress";
+        return false;
+    }
+    if (!safeStopCompleted_)
+    {
+        if (errorCode) *errorCode = "safe_stop_not_completed";
+        return false;
+    }
+    if (safeStopCleared_)
+    {
+        if (alreadyCleared) *alreadyCleared = true;
+        return true;
+    }
+
+    safeStopCleared_ = true;
+    safeStopLatched_.store(false);
+    YDL_LOGI("MP-YDL SafeStop cleared; generation=%d, normal outputs re-enabled\n", generation);
+    return true;
+}
+
+void YDLDevice::ResetSafeStopState()
+{
+    std::lock_guard<std::recursive_mutex> outputLock(outputWriteMutex_);
+    {
+        std::lock_guard<std::mutex> lock(safeStopMutex_);
+        safeStopPending_ = false;
+        safeStopCompleted_ = false;
+        safeStopCleared_ = true;
+        safeStopGeneration_ = 0;
+        safeStopRampMs_ = 0;
+        safeStopEstimatedMs_ = configuredSafeStopMarginMs_;
+        safeStopStartValue_ = 0.0f;
+        safeStopSafeValue_ = 0.0f;
+        safeStopReason_.clear();
+        safeStopLatched_.store(false);
+    }
+    safeStopCv_.notify_all();
+}
+
+void YDLDevice::SafeStopLoop()
+{
+    std::unique_lock<std::mutex> lock(safeStopMutex_);
+    while (!safeStopThreadExit_)
+    {
+        safeStopCv_.wait(lock, [&] { return safeStopThreadExit_ || safeStopPending_; });
+        if (safeStopThreadExit_) break;
+
+        const int generation = safeStopGeneration_;
+        const long long startMs = safeStopStartMs_;
+        const int rampMs = safeStopRampMs_;
+        const int estimatedMs = safeStopEstimatedMs_;
+        const float startValue = safeStopStartValue_;
+        const float safeValue = safeStopSafeValue_;
+        const std::string reason = safeStopReason_;
+        lock.unlock();
+
+        bool completed = false;
+        bool failed = false;
+        while (true)
+        {
+            lock.lock();
+            if (safeStopThreadExit_ || !safeStopPending_ || safeStopGeneration_ != generation)
+            {
+                lock.unlock();
+                break;
+            }
+            const long long elapsedMs = NowMs() - startMs;
+            lock.unlock();
+
+            if (elapsedMs >= estimatedMs)
+            {
+                const bool sent = SendSafeStopRampFrame(safeValue);
+                lock.lock();
+                if (!safeStopThreadExit_ && safeStopPending_ && safeStopGeneration_ == generation)
+                {
+                    safeStopPending_ = false;
+                    safeStopCompleted_ = sent;
+                    completed = sent;
+                    failed = !sent;
+                }
+                lock.unlock();
+                break;
+            }
+
+            float ratio = safeValue;
+            if (rampMs > 0 && elapsedMs < rampMs)
+            {
+                const float progress = static_cast<float>(elapsedMs) / static_cast<float>(rampMs);
+                ratio = startValue + (safeValue - startValue) * progress;
+            }
+            if (!SendSafeStopRampFrame(ratio))
+            {
+                lock.lock();
+                if (!safeStopThreadExit_ && safeStopPending_ && safeStopGeneration_ == generation)
+                {
+                    safeStopPending_ = false;
+                    safeStopCompleted_ = false;
+                    failed = true;
+                }
+                lock.unlock();
+                break;
+            }
+
+            lock.lock();
+            if (safeStopThreadExit_ || !safeStopPending_ || safeStopGeneration_ != generation)
+            {
+                lock.unlock();
+                break;
+            }
+            const long long remainingMs = estimatedMs - (NowMs() - startMs);
+            const int waitMs = static_cast<int>((std::max)(1LL, (std::min)(
+                static_cast<long long>(cylinderIntervalMs), remainingMs)));
+            safeStopCv_.wait_for(lock, std::chrono::milliseconds(waitMs), [&]
+            {
+                return safeStopThreadExit_ || !safeStopPending_ || safeStopGeneration_ != generation;
+            });
+            lock.unlock();
+        }
+
+        SafeStateCallback callback;
+        {
+            std::lock_guard<std::mutex> callbackLock(safeStopMutex_);
+            if (!safeStopThreadExit_ && safeStopPending_ == false)
+                callback = safeStateCallback_;
+        }
+        if (callback && (completed || failed))
+        {
+            std::ostringstream payload;
+            if (completed)
+            {
+                payload << "{\"state\":\"safeStopped\",\"estimated\":true,\"confirmed\":false"
+                        << ",\"generation\":" << generation
+                        << ",\"estimatedMs\":" << estimatedMs
+                        << ",\"rampMs\":" << rampMs
+                        << ",\"safeValue\":" << safeValue
+                        << ",\"reason\":\"" << JsonEscape(reason) << "\"}";
+                YDL_LOGI("MP-YDL SafeStop settled (estimated, confirmed=false): generation=%d elapsedTargetMs=%d\n",
+                         generation, estimatedMs);
+            }
+            else
+            {
+                payload << "{\"state\":\"safeStopFailed\",\"estimated\":false,\"confirmed\":false"
+                        << ",\"generation\":" << generation
+                        << ",\"errorCode\":\"safe_ramp_send_failed\""
+                        << ",\"reason\":\"" << JsonEscape(reason) << "\"}";
+                YDL_LOGE("MP-YDL SafeStop ramp failed; latch remains active: generation=%d\n", generation);
+            }
+            try { callback(payload.str()); }
+            catch (...) { }
+        }
+        lock.lock();
+    }
+}
 void YDLDevice::Exit()
 {
+    // 生命周期兜底：先停 worker，再尽量发送一次设备安全帧，最后关闭线程/socket。
+    {
+        std::lock_guard<std::mutex> lock(safeStopMutex_);
+        safeStopThreadExit_ = true;
+        safeStopPending_ = false;
+    }
+    safeStopCv_.notify_all();
+    if (safeStopThread_.joinable())
+        safeStopThread_.join();
+
+    {
+        std::lock_guard<std::mutex> lock(cylinderMutex);
+        pendingCylinder.clear();
+        cylinderDirty = false;
+    }
+    SendSafeStopInitialFrames(0.0f);
+
     heartbeatRunning = false;
     if (heartbeatThread.joinable())
     {
@@ -249,7 +668,7 @@ void YDLDevice::Exit()
     sendFault_.store(false);
     lastRecvMs_.store(0);
     lastSendMs_.store(0);
-
+    lastMotionOutputMs_.store(0);
     // 播控端回发观测同样清零 —— 否则重开设备后 DI 还报着上一会话的状态,
     // 编排层会误以为"平台已回复"。
     {
@@ -484,26 +903,32 @@ void YDLDevice::SendHeartbeat()
     SendToRemote(msg.c_str(), static_cast<int>(msg.size()));
 }
 
-void YDLDevice::SendGameState(const std::string& state)
+bool YDLDevice::SendGameState(const std::string& state)
 {
+    std::lock_guard<std::recursive_mutex> outputLock(outputWriteMutex_);
+    if (safeStopLatched_.load() && !safeFrameInProgress_.load())
+        return false;
     currentGameState = state;
     std::string para = "{\"GameState\":\"" + state + "\"}";
     std::string msg = BuildNetMsgJson(YDLCmd::GameState, para);
-    SendToRemote(msg.c_str(), static_cast<int>(msg.size()));
+    return SendToRemote(msg.c_str(), static_cast<int>(msg.size()));
 }
-
-void YDLDevice::SendPlatformEffect(const std::string& effectType, bool isOpen, int intensity, const std::string& customFlagID)
+bool YDLDevice::SendPlatformEffect(const std::string& effectType, bool isOpen, int intensity, const std::string& customFlagID)
 {
+    std::lock_guard<std::recursive_mutex> outputLock(outputWriteMutex_);
+    if (safeStopLatched_.load() && !safeFrameInProgress_.load())
+        return false;
+    if (!safeStopLatched_.load())
+        lastMotionOutputMs_.store(NowMs());
     std::ostringstream oss;
     oss << "{\"EffectType\":\"" << JsonEscape(effectType)
         << "\",\"EffectData\":{\"IsOpen\":" << (isOpen ? "true" : "false");
     // 协议规定 Intensity 为 0-100。宿主 DO 在"开关型"用法下只有 0/1,
     // 此时 1 表示的是"开"而不是 1% 强度, 因此不发送 Intensity, 让对端用默认强度。
     // 只有在确实携带了 >1 的工程量时才作为强度下发。
-    int effectiveIntensity = 0;
     if (isOpen && intensity > 1)
     {
-        effectiveIntensity = intensity > 100 ? 100 : intensity;
+        const int effectiveIntensity = intensity > 100 ? 100 : intensity;
         oss << ",\"Intensity\":" << effectiveIntensity;
     }
     if (!customFlagID.empty())
@@ -512,19 +937,23 @@ void YDLDevice::SendPlatformEffect(const std::string& effectType, bool isOpen, i
     }
     oss << "}}";
 
-    // 记录风扇/水 的当前状态: 香味走 CustomMixEffect, 需要带上当前值,
+    // 记录风扇/水的当前状态: 香味走 CustomMixEffect, 需要带上当前值,
     // 否则会把刚刚手动打开的风扇/水覆盖掉。
     if (effectType == YDLEffectType::Wind)
-        lastFanStrength = isOpen ? (effectiveIntensity > 0 ? effectiveIntensity / 100.0f : 1.0f) : 0.0f;
+        lastFanStrength = isOpen ? (intensity > 1 ? std::min(intensity, 100) / 100.0f : 1.0f) : 0.0f;
     else if (effectType == YDLEffectType::Water)
         lastWaterOpen = isOpen;
 
     std::string msg = BuildNetMsgJson(YDLCmd::PlatformEffect, oss.str());
-    SendToRemote(msg.c_str(), static_cast<int>(msg.size()));
+    return SendToRemote(msg.c_str(), static_cast<int>(msg.size()));
 }
-
-void YDLDevice::SendMixEffect(float fanStrength, bool waterOpen, bool smellOpen)
+bool YDLDevice::SendMixEffect(float fanStrength, bool waterOpen, bool smellOpen)
 {
+    std::lock_guard<std::recursive_mutex> outputLock(outputWriteMutex_);
+    if (safeStopLatched_.load() && !safeFrameInProgress_.load())
+        return false;
+    if (!safeStopLatched_.load())
+        lastMotionOutputMs_.store(NowMs());
     // 记住风扇/水: 混合特效是"整组状态"语义, 只改其中一项时也必须把另外两项的当前值带上,
     // 否则改香味会把已开的风扇/水关掉。
     lastFanStrength = fanStrength;
@@ -536,18 +965,21 @@ void YDLDevice::SendMixEffect(float fanStrength, bool waterOpen, bool smellOpen)
         << ",\"SmellOpen\":" << (smellOpen ? "true" : "false") << "}}";
 
     std::string msg = BuildNetMsgJson(YDLCmd::PlatformEffect, oss.str());
-    SendToRemote(msg.c_str(), static_cast<int>(msg.size()));
+    return SendToRemote(msg.c_str(), static_cast<int>(msg.size()));
 }
-
-void YDLDevice::SendSmellEffect(bool smellOpen)
+bool YDLDevice::SendSmellEffect(bool smellOpen)
 {
     // 香味只能通过 CustomMixEffect 下发, 而该命令同时携带风扇/水。
     // 旧实现写死 FanStrength=0 / WaterOpen=false, 会把已开的风扇/水一起关掉。
-    SendMixEffect(lastFanStrength, lastWaterOpen, smellOpen);
+    return SendMixEffect(lastFanStrength, lastWaterOpen, smellOpen);
 }
-
 void YDLDevice::SendCylinder(const std::vector<float>& heightRatioList)
 {
+    std::lock_guard<std::recursive_mutex> outputLock(outputWriteMutex_);
+    if (safeStopLatched_.load())
+        return;
+    if (!safeStopLatched_.load())
+        lastMotionOutputMs_.store(NowMs());
     // 只登记"最新目标值", 由 CylinderLoop 按 >=50ms 的最小间隔节流发送。
     {
         std::lock_guard<std::mutex> lock(cylinderMutex);
@@ -813,16 +1245,21 @@ long long YDLDevice::GetLastRecvAgeMs() const
 
 // ========== boost::asio helpers ==========
 
-void YDLDevice::SendToRemote(const char* data, int len)
+bool YDLDevice::SendToRemote(const char* data, int len)
 {
     if (!data || len <= 0)
-        return;
+    {
+        sendFault_.store(true);
+        YDL_LOGE("MP-YDL: send rejected, invalid buffer (len=%d)\n", len);
+        LogStatusIfChanged();
+        return false;
+    }
     if (!udpSocket_.is_open())
     {
         sendFault_.store(true);
         YDL_LOGE("MP-YDL: send skipped, socket not open\n");
         LogStatusIfChanged();
-        return;
+        return false;
     }
     boost::system::error_code ec;
     udpSocket_.send_to(
@@ -830,19 +1267,18 @@ void YDLDevice::SendToRemote(const char* data, int len)
         remoteEndpoint_, 0, ec);
     if (ec)
     {
-        // 发送失败必须可见, 否则表现为"编排在跑但设备没反应"; 同时点亮 fault_active。
         sendFault_.store(true);
         YDL_LOGE("MP-YDL: send_to %s:%d failed: %s\n",
                  remoteIP.c_str(), remotePort, ec.message().c_str());
+        LogStatusIfChanged();
+        return false;
     }
-    else
-    {
-        sendFault_.store(false);
-        lastSendMs_.store(NowMs());
-    }
-    LogStatusIfChanged();
-}
 
+    sendFault_.store(false);
+    lastSendMs_.store(NowMs());
+    LogStatusIfChanged();
+    return true;
+}
 void YDLDevice::ReceiveLoop()
 {
     while (!recvExit_)
@@ -862,6 +1298,26 @@ void YDLDevice::ReceiveLoop()
             lastRecvMs_.store(NowMs());
             HandleReceivedMessage(std::string(recvBuf_.data(), n));
             LogStatusIfChanged();
+            continue;
+        }
+
+        // 链路曾在线后静默超时 -> 设备侧 fail-closed。
+        // 不依赖 Unity/IODevice 仍在运行；即使宿主崩溃，也由插件自己持续发送安全帧。
+        if (platformSeen_.load() && !safeStopLatched_.load())
+        {
+            const long long last = lastRecvMs_.load();
+            const long long lastMotion = lastMotionOutputMs_.load();
+            // 只在普通运动输出刚发生过时触发；纯待机/心跳失联不应永久锁存。
+            if (last > 0 && lastMotion > 0
+                && NowMs() - last > kSafeStopLinkLossMs
+                && NowMs() - lastMotion <= kSafeStopLinkLossMs * 2)
+            {
+                YDL_LOGE("MP-YDL link lost during motion for >%lldms; entering latched SafeStop\n", kSafeStopLinkLossMs);
+                YDLDevice::SafeStopRequest request;
+                request.generation = 0;
+                request.reason = "link_loss";
+                EnterSafeStop(request);
+            }
         }
     }
 }

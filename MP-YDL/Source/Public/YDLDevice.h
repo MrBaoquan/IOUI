@@ -9,6 +9,7 @@
 #include <thread>
 #include <mutex>
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <map>
 #include <vector>
@@ -92,19 +93,50 @@ public:
 
     // Send commands to game
     void SendHeartbeat();
-    void SendGameState(const std::string& state);
-    void SendPlatformEffect(const std::string& effectType, bool isOpen, int intensity = 0, const std::string& customFlagID = "");
+    bool SendGameState(const std::string& state);
+    bool SendPlatformEffect(const std::string& effectType, bool isOpen, int intensity = 0, const std::string& customFlagID = "");
     /// 打包下发风扇/水/香味 —— 影动力协议要求这三者一次性合并发送 (官方 CustomMixEffect)。
     /// 只改其中一项时也要把另外两项的当前值带上, 否则会把它们关掉。
-    void SendMixEffect(float fanStrength, bool waterOpen, bool smellOpen);
+    bool SendMixEffect(float fanStrength, bool waterOpen, bool smellOpen);
     /// 只切换香味, 自动带上当前风扇/水状态 (避免把已开的风扇/水覆盖掉)。
-    void SendSmellEffect(bool smellOpen);
+    bool SendSmellEffect(bool smellOpen);
     void SendCylinder(const std::vector<float>& heightRatioList);
     void SendUserInfo(int score, const std::string& name = "", int ranking = 0);
     void SendGameAchievement(int score, bool isVictory = false, int victoryDuration = 0, int headShotCount = 0, const std::string& grade = "", const std::string& name = "", int ranking = 0);
     void SendContinueGameCoinInfo(int needCoins, int currentCoins);
     void SendGameParaResponse(int language, int difficultyLevel, int gameLevel, int playerVSMode, int deviceID);
     void SendRawMessage(const std::string& cmd, const std::string& para = "");
+
+    // ---- SafeStop (设备级兜底) ----
+    // YDL 原厂协议无真实复位反馈。EnterSafeStop 只承诺“已锁存并发送安全帧”；
+    // 完成后通过回调上报 estimated settled (confirmed=false)。
+    using SafeStateCallback = std::function<void(const std::string& payloadJson)>;
+    void SetSafeStateCallback(SafeStateCallback callback);
+    struct SafeStopRequest
+    {
+        int generation = 0;
+        int minimumSettleMs = -1;
+        float safeStopRate = -1.0f;
+        float safeValue = 0.0f;
+        std::string reason;
+    };
+    struct SafeStopResult
+    {
+        bool accepted = false;
+        int estimatedMs = 0;
+        int rampMs = 0;
+        float startValue = 0.0f;
+        float safeValue = 0.0f;
+        std::string errorCode;
+    };
+    SafeStopResult EnterSafeStop(const SafeStopRequest& request);
+    bool ClearSafeStop(int generation, bool* alreadyCleared = nullptr, std::string* errorCode = nullptr);
+    void ResetSafeStopState();
+    bool IsSafeStopLatched() const { return safeStopLatched_.load(); }
+    int GetSafeStopSettleMs() const { return configuredSafeStopMarginMs_; }
+
+    /// Serializes complete normal-output batches against SafeStop safe-frame batches.
+    std::recursive_mutex& OutputWriteMutex() { return outputWriteMutex_; }
 
     // Receive handling (push model: events dispatched directly from receive thread)
     void SetMessageCallback(OnMessageReceivedDelegate callback);
@@ -165,13 +197,17 @@ private:
     static bool TryGetJsonRawValue(const std::string& json, const char* field, std::string& out);
 
     // UDP send helper
-    void SendToRemote(const char* data, int len);
+    bool SendToRemote(const char* data, int len);
 
     // UDP receive thread loop
     void ReceiveLoop();
 
     // 电缸节流发送线程 (协议建议 >=50ms 间隔)
     void CylinderLoop();
+    bool SendCylinderImmediate(const std::vector<float>& heights);
+    bool SendSafeStopInitialFrames(float initialCylinder);
+    bool SendSafeStopRampFrame(float cylinderRatio);
+    void SafeStopLoop();
 
     // Parse received content, update state, push event
     void HandleReceivedMessage(const std::string& content);
@@ -231,6 +267,29 @@ private:
     std::vector<float> lastSentCylinder;
     bool cylinderDirty = false;
     int cylinderIntervalMs = 50;
+    std::mutex cylinderSendMutex;
+
+    // SafeStop latch + controlled-ramp estimated settlement worker.
+    std::atomic<bool> safeStopLatched_{false};
+    std::recursive_mutex outputWriteMutex_;
+    std::atomic<bool> safeFrameInProgress_{false};
+    std::mutex safeStopMutex_;
+    std::condition_variable safeStopCv_;
+    std::thread safeStopThread_;
+    bool safeStopThreadExit_ = false;
+    bool safeStopPending_ = false;
+    bool safeStopCompleted_ = false;
+    bool safeStopCleared_ = true;
+    long long safeStopStartMs_ = 0;
+    int safeStopGeneration_ = 0;
+    int safeStopRampMs_ = 0;
+    int safeStopEstimatedMs_ = 0;
+    float safeStopStartValue_ = 0.0f;
+    float safeStopSafeValue_ = 0.0f;
+    std::string safeStopReason_;
+    SafeStateCallback safeStateCallback_;
+    int configuredSafeStopMarginMs_ = 250;
+    float configuredSafeStopRate_ = 0.5f;
 
     // 混合特效整组状态 (协议要求一次带上三项, 见 SendMixEffect)
     float lastFanStrength = 0.0f;
@@ -241,7 +300,9 @@ private:
     std::atomic<long long> lastRecvMs_{0};       // 上次收到时刻
     std::atomic<bool> sendFault_{false};         // 最近一次发送是否失败
     std::atomic<long long> lastSendMs_{0};       // 上次成功发送时刻
+    std::atomic<long long> lastMotionOutputMs_{0}; // 上次普通运动输出时刻 (不含安全帧/心跳)
     static constexpr long long kLinkTimeoutMs = 3000; // 链路在线判据: 3s 内收到过
+    static constexpr long long kSafeStopLinkLossMs = 5000; // 运动中断链安全停止阈值: 避免 3s 心跳抖动误触发
 
     static long long NowMs();                    // steady_clock -> ms
     void LogStatusIfChanged();                   // 状态位变化时打一行 (不刷屏)

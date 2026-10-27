@@ -14,6 +14,8 @@
 #include <algorithm>
 #include "IOUI.h"
 #include "IOUIChannelHelper.hpp"
+
+#include "json/single_include/nlohmann/json.hpp"
 // 注意顺序: YDLDevice.h 依赖 boost/asio (需要新版 winsock2.h),
 // 必须排在会拉入 <windows.h> (进而旧 winsock.h) 的头之前。
 #include "YDLDevice.h"
@@ -61,13 +63,19 @@ IOUI_API int IOUI_CALL SetPluginRuntimeRoot(const char* runtimeRoot)
 
 IOUI_API int IOUI_CALL OpenDevice(uint8 deviceIndex)
 {
-    YDLDevice::Instance().InitDevice((int)deviceIndex);
+    if (!YDLDevice::Instance().InitDevice((int)deviceIndex))
+        return 0;
+    YDLDevice::Instance().ResetSafeStopState();
+
+    // SafeStop 完成事件通过既有 _event 通道上报；不新增 IOUI ABI。
+    YDLDevice::Instance().SetSafeStateCallback([deviceIndex](const std::string& payloadJson) {
+        auto it = g_channelBindings.find(deviceIndex);
+        if (it != g_channelBindings.end())
+            it->second.DispatchEventJson(deviceIndex, "plugin.safety.stateChanged", payloadJson);
+    });
 
     // Auto-start heartbeat (1s interval)
     YDLDevice::Instance().StartHeartbeat();
-
-    // Auto-send Ready to game platform
-    YDLDevice::Instance().SendGameState("Ready");
 
     // Set up message callback to forward events via channel
     YDLDevice::Instance().SetMessageCallback([deviceIndex](const std::string& cmd, const std::string& para) {
@@ -102,6 +110,7 @@ IOUI_API int IOUI_CALL OpenDevice(uint8 deviceIndex)
 IOUI_API int IOUI_CALL CloseDevice(uint8 deviceIndex)
 {
     YDLDevice::Instance().SetMessageCallback(nullptr);
+    YDLDevice::Instance().SetSafeStateCallback(nullptr);
     YDLDevice::Instance().Exit();
     g_channelBindings.erase(deviceIndex);
     return 1;
@@ -208,6 +217,12 @@ static float WindToFanStrength(short doValue)
 
 IOUI_API int IOUI_CALL SetDeviceDO(uint8 deviceIndex, short* InDOStatus)
 {
+    // One latch+write critical section: SafeStop cannot interleave inside a normal batch.
+    std::lock_guard<std::recursive_mutex> outputLock(YDLDevice::Instance().OutputWriteMutex());
+    // SafeStop 已锁存时拒绝普通 DO，防止旧 motion 帧在安全帧后重新打开设备。
+    if (YDLDevice::Instance().IsSafeStopLatched())
+        return 1;
+
     // ---- 6. z/heave → Cylinder ----
     if (InDOStatus[CH_HEAVE] != prevDO[CH_HEAVE])
     {
@@ -414,17 +429,29 @@ IOUI_API int IOUI_CALL RefreshStreamingData(uint8 deviceIndex, BYTE* Data, unsig
 
 static std::string BuildCapabilitiesJson()
 {
-    return R"({
+    std::string json = R"({
   "plugin": "MP-YDL",
   "version": 1,
   "rpc": true,
   "event": true,
   "message": true,
+  "safety": {
+    "supportsSafeStop": true,
+    "stopTopic": "plugin.safety.stop",
+    "clearTopic": "plugin.safety.clear",
+    "completionTopic": "plugin.safety.stateChanged",
+    "completionMode": "estimated",
+    "confirmedAvailable": false,
+    "estimatedSettleMs": __SAFE_STOP_SETTLE_MS__
+  },
   "channels": [
     { "name": "_capabilities", "direction": "bidirectional", "contentType": "application/json", "mode": "request" },
     { "name": "_event", "direction": "plugin_to_host", "contentType": "application/json", "mode": "event" },
     { "name": "_rpc.req", "direction": "host_to_plugin", "contentType": "application/json", "mode": "request" },
     { "name": "_rpc.res", "direction": "plugin_to_host", "contentType": "application/json", "mode": "response" },
+    { "name": "plugin.safety.stop", "direction": "host_to_plugin", "contentType": "application/json", "mode": "request" },
+    { "name": "plugin.safety.clear", "direction": "host_to_plugin", "contentType": "application/json", "mode": "request" },
+    { "name": "plugin.safety.stateChanged", "direction": "plugin_to_host", "contentType": "application/json", "mode": "event" },
     { "name": "ydl.effect", "direction": "host_to_plugin", "contentType": "application/json", "mode": "message" },
     { "name": "ydl.cylinder", "direction": "host_to_plugin", "contentType": "application/json", "mode": "message" },
     { "name": "ydl.state", "direction": "host_to_plugin", "contentType": "application/json", "mode": "message" },
@@ -445,6 +472,11 @@ static std::string BuildCapabilitiesJson()
     }
   }
 })";
+    const std::string placeholder = "__SAFE_STOP_SETTLE_MS__";
+    const auto settlePos = json.find(placeholder);
+    if (settlePos != std::string::npos)
+        json.replace(settlePos, placeholder.size(), std::to_string(YDLDevice::Instance().GetSafeStopSettleMs()));
+    return json;
 }
 
 static std::string ExtractJsonStringField(const std::string& json, const char* fieldName)
@@ -465,6 +497,21 @@ static std::string ExtractJsonStringField(const std::string& json, const char* f
     if (secondQuote == std::string::npos) return std::string();
 
     return json.substr(firstQuote + 1, secondQuote - firstQuote - 1);
+}
+
+static int ExtractJsonIntField(const std::string& json, const char* fieldName, int fallback)
+{
+    if (!fieldName) return fallback;
+    const std::string token = std::string("\"") + fieldName + "\"";
+    const auto fieldPos = json.find(token);
+    if (fieldPos == std::string::npos) return fallback;
+    const auto colonPos = json.find(':', fieldPos + token.size());
+    if (colonPos == std::string::npos) return fallback;
+    const char* start = json.c_str() + colonPos + 1;
+    while (*start == ' ' || *start == '\t' || *start == '\r' || *start == '\n') ++start;
+    char* end = nullptr;
+    long value = std::strtol(start, &end, 10);
+    return end == start ? fallback : static_cast<int>(value);
 }
 
 IOUI_API int IOUI_CALL WritePluginChannel(uint8 deviceIndex, const char* channelName, const BYTE* data, unsigned int size)
@@ -501,6 +548,115 @@ IOUI_API int IOUI_CALL WritePluginChannel(uint8 deviceIndex, const char* channel
                 + ",\"currentCoins\":" + std::to_string(YDLDevice::Instance().GetCurrentCoins())
                 + ",\"needCoins\":" + std::to_string(YDLDevice::Instance().GetNeedCoins()) + "}";
             return it->second.DispatchRpcResponseJson(deviceIndex, requestId, true, stateJson);
+        }
+
+        if (topic == "plugin.safety.stop")
+        {
+            // RequestChannel uses the standard RPC envelope: requestId/topic/payload.
+            // Safety parameters must come from payload, never from envelope top level.
+            int generation = 0;
+            int settleMs = -1;
+            float safeStopRate = -1.0f;
+            float safeValue = 0.0f;
+            std::string reason;
+            try
+            {
+                const auto envelope = nlohmann::json::parse(request);
+                auto payload = envelope.value("payload", nlohmann::json::object());
+                if (payload.is_string())
+                    payload = nlohmann::json::parse(payload.get<std::string>());
+                if (payload.is_object())
+                {
+                    generation = payload.value("generation", 0);
+                    settleMs = payload.value("estimatedSettleMs", -1);
+                    safeStopRate = payload.value("safeStopRate", -1.0f);
+                    safeValue = payload.value("safeValue", 0.0f);
+                    reason = payload.value("reason", std::string());
+                }
+            }
+            catch (...)
+            {
+                return it->second.DispatchRpcResponseJson(
+                    deviceIndex, requestId, false, std::string(),
+                    "invalid_payload", "safe stop payload is not valid JSON");
+            }
+
+            if (generation <= 0)
+            {
+                return it->second.DispatchRpcResponseJson(
+                    deviceIndex, requestId, false, std::string(),
+                    "invalid_generation", "safe stop requires generation > 0");
+            }
+
+            YDLDevice::SafeStopRequest safeRequest;
+            safeRequest.generation = generation;
+            safeRequest.minimumSettleMs = settleMs;
+            safeRequest.safeStopRate = safeStopRate;
+            safeRequest.safeValue = safeValue;
+            safeRequest.reason = reason;
+
+            const auto safeResult = YDLDevice::Instance().EnterSafeStop(safeRequest);
+            if (!safeResult.accepted)
+            {
+                const std::string message = safeResult.errorCode == "safe_frames_failed"
+                    ? "one or more safety frames could not be sent; latch remains active"
+                    : "MP-YDL device is not open";
+                return it->second.DispatchRpcResponseJson(
+                    deviceIndex, requestId, false, std::string(), safeResult.errorCode, message);
+            }
+            std::ostringstream payload;
+            payload << "{\"accepted\":true,\"completionMode\":\"estimated\""
+                    << ",\"estimatedMs\":" << safeResult.estimatedMs
+                    << ",\"rampMs\":" << safeResult.rampMs
+                    << ",\"startValue\":" << safeResult.startValue
+                    << ",\"safeValue\":" << safeResult.safeValue
+                    << ",\"generation\":" << generation
+                    << ",\"latched\":true,\"confirmed\":false}";
+            return it->second.DispatchRpcResponseJson(deviceIndex, requestId, true, payload.str());
+        }
+
+        if (topic == "plugin.safety.clear")
+        {
+            int generation = 0;
+            try
+            {
+                const auto envelope = nlohmann::json::parse(request);
+                auto payload = envelope.value("payload", nlohmann::json::object());
+                if (payload.is_string())
+                    payload = nlohmann::json::parse(payload.get<std::string>());
+                if (payload.is_object())
+                    generation = payload.value("generation", 0);
+            }
+            catch (...)
+            {
+                return it->second.DispatchRpcResponseJson(
+                    deviceIndex, requestId, false, std::string(),
+                    "invalid_payload", "safe clear payload is not valid JSON");
+            }
+            if (generation <= 0)
+            {
+                return it->second.DispatchRpcResponseJson(
+                    deviceIndex, requestId, false, std::string(),
+                    "invalid_generation", "safe clear requires generation > 0");
+            }
+            bool alreadyCleared = false;
+            std::string clearError;
+            if (!YDLDevice::Instance().ClearSafeStop(generation, &alreadyCleared, &clearError))
+            {
+                const std::string message = clearError == "safe_stop_in_progress"
+                    ? "SafeStop controlled ramp is still in progress"
+                    : clearError == "generation_mismatch"
+                        ? "generation does not match the active SafeStop"
+                        : clearError == "safe_stop_not_completed"
+                            ? "SafeStop did not complete safely; explicit reset remains required"
+                            : "no completed SafeStop is available to clear";
+                return it->second.DispatchRpcResponseJson(
+                    deviceIndex, requestId, false, std::string(), clearError, message);
+            }
+            std::string payload = "{\"accepted\":true,\"generation\":" + std::to_string(generation)
+                + ",\"latched\":false,\"alreadyCleared\":"
+                + (alreadyCleared ? "true" : "false") + "}";
+            return it->second.DispatchRpcResponseJson(deviceIndex, requestId, true, payload);
         }
 
         if (!requestId.empty())
@@ -566,11 +722,10 @@ IOUI_API int IOUI_CALL WritePluginChannel(uint8 deviceIndex, const char* channel
     return 0;
 }
 
-IOUI_API int IOUI_CALL SetPluginChannelDispatcher(uint8 deviceIndex, void* dispatcher, void* userData)
+IOUI_API int IOUI_CALL SetPluginChannelDispatcher(uint8 deviceIndex, PluginChannelDispatcher dispatcher, void* userData)
 {
-    auto it = g_channelBindings.find(deviceIndex);
-    if (it == g_channelBindings.end())
-        return 0;
-
-    return it->second.SetDispatcher(reinterpret_cast<ioui::PluginChannelBinding::Dispatcher>(dispatcher), userData);
+    // 第一次注册即建立该实例的 channel binding。旧实现只 find 不 insert，
+    // 导致 WritePluginChannel / 上行事件全部返回 0，RPC 看似存在但永远不可达。
+    auto& binding = g_channelBindings[deviceIndex];
+    return binding.SetDispatcher(dispatcher, userData);
 }
