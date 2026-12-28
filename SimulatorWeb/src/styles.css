@@ -2387,3 +2387,76 @@ button:disabled {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Motion simulator: controls live outside the scene; only captions and alarms overlay it. */
+.motion-pane-view .platform-panel { padding: 0; grid-template-rows: minmax(0,1fr); border: 0; background: transparent; box-shadow: none; }
+.platform-view.simulator-viewport { display: flex; flex-direction: column; height: 100%; min-height: 360px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--panel); container-type: inline-size; }
+.sim-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.sim-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+.sim-title strong { font-size: 14px; font-weight: 600; white-space: nowrap; }
+.sim-title > span { font-size: 11px; color: var(--text-2); }
+.sim-primary-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-left: auto; min-width: 0; }
+.sim-primary-controls button,.sim-primary-controls select,.sim-settings select { height: 40px; min-height: 40px; border: 1px solid transparent; border-radius: 4px; background: transparent; box-shadow: none; color: var(--text-2); padding: 0 12px; font-size: 12px; transition: background-color 120ms ease,border-color 120ms ease; }
+.sim-primary-controls select,.sim-settings select { width: auto; min-width: 0; max-width: 100%; border-color: var(--line); background: var(--panel); color: var(--text); }
+.sim-primary-controls select[aria-label="设备形态"] { width: 160px; }
+.sim-primary-controls select[aria-label="选择相机视角"] { width: 112px; }
+.sim-primary-controls button:hover { background: var(--panel-3); color: var(--text); }
+.sim-primary-controls button:active { background: var(--line); }
+.sim-primary-controls button[aria-pressed="true"],.sim-primary-controls button[aria-expanded="true"] { background: var(--panel-3); border-color: var(--line-2); color: var(--text); }
+.sim-primary-controls :is(button,select):focus-visible,.sim-settings :is(select,input):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sim-settings { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 16px; padding: 12px 16px 16px; border-bottom: 1px solid var(--line); background: var(--panel-2); }
+.sim-settings > label { display: grid; gap: 4px; color: var(--text-2); font-size: 11px; }
+.sim-settings select { min-width: 104px; padding: 0 8px; }
+.sim-settings .sim-check { display: inline-flex; align-items: center; min-height: 40px; gap: 8px; cursor: pointer; font-size: 12px; }
+.sim-check input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.sim-settings select:disabled { opacity: .60; cursor: not-allowed; background: var(--panel-3); }
+.sim-stage { flex: 1 1 0; position: relative; min-height: 240px; overflow: hidden; background: #101b27; }
+.sim-stage .platform-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.sim-loading { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; color: #cad3dc; font-size: 12px; }
+.sim-scene-caption { position: absolute; top: 16px; left: 16px; right: 16px; display: flex; flex-wrap: wrap; gap: 4px 12px; pointer-events: none; color: #d2dbe3; font-size: 11px; text-shadow: 0 1px 3px #000; }
+.sim-scene-caption > span:first-child { font-weight: 600; }
+.sim-alerts { position: absolute; bottom: 16px; left: 16px; right: 16px; display: grid; gap: 4px; pointer-events: none; }
+.sim-alerts strong { width: fit-content; max-width: 100%; padding: 8px 12px; background: #fff2d9; border-left: 3px solid #b77915; color: #75490d; font-size: 12px; font-weight: 600; }
+.sim-alerts .is-danger { background: #fff0ef; border-color: #b42318; color: #9b251d; }
+.sim-statusbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 12px 16px; border-top: 1px solid var(--line); background: var(--panel); font-size: 11px; line-height: 1.5; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.sim-status-group { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+.sim-state { display: inline-flex; align-items: center; gap: 8px; color: var(--text); }
+.sim-state i { width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); }
+.sim-state.ready i { background: var(--ok); }
+.sim-effects { margin-left: auto; }
+.sim-muted { color: var(--text-2); }
+.sim-readouts { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 8px 16px; padding-top: 8px; border-top: 1px solid var(--line); font-family: var(--font-mono); }
+.motion-split:has(.presentation-stage) { grid-template-columns: minmax(0,1fr); }
+.motion-split:has(.presentation-stage) > .motion-divider,.motion-split:has(.presentation-stage) > .motion-pane-data { display: none; }
+.motion-layout:has(.presentation-stage) .motion-view-controls { display: none; }
+.motion-layout { gap: 8px; }
+.motion-state-strip { gap: 8px; }
+.motion-state-badge { background: transparent; border-color: transparent; font-weight: 400; padding: 4px 8px; }
+.motion-layout .motion-pane-data .io-panel { box-shadow: none; border-radius: 4px; }
+.motion-layout .motion-pane-data .eyebrow { color: var(--text-2); }
+@container (max-width: 720px) {
+  .sim-toolbar { gap: 8px; padding: 12px; }
+  .sim-primary-controls { margin-left: 0; flex-basis: 100%; }
+  .sim-primary-controls button { padding: 0 8px; }
+  .sim-settings { padding: 12px; gap: 8px 12px; }
+  .sim-statusbar { padding: 12px; gap: 8px 16px; }
+  .sim-effects { margin-left: 0; }
+  .sim-scene-caption { top: 12px; left: 12px; right: 12px; }
+}
+@media (max-width: 900px) {
+  .motion-pane-view .platform-view.simulator-viewport { height: min(760px,78vh); min-height: 480px; }
+  .motion-pane-view .platform-view.presentation-stage { height: min(880px,84vh); min-height: 540px; }
+}
+@media (max-width: 640px) {
+  .app-shell { grid-template-columns: minmax(0,1fr); }
+  .topbar,.topbar-status { min-width: 0; max-width: 100%; flex-wrap: wrap; }
+  .motion-view-controls { flex-wrap: wrap; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sim-primary-controls button,.sim-primary-controls select,.sim-settings select { transition: none; }
+}
+.sim-transition-veil { position:absolute;inset:0;background:#080f18;opacity:0;pointer-events:none;transition:opacity 380ms ease;z-index:2; }
+.sim-transition-veil.visible {opacity:1;}
+.sim-record-error {position:absolute;top:48px;left:16px;background:#fff2d9;color:#75490d;padding:8px 12px;}
+.sim-recording .sim-stage {position:fixed;inset:0;width:100vw;height:100vh;z-index:1000;}
+.sim-recording .sim-scene-caption,.sim-recording .sim-alerts {display:none;}

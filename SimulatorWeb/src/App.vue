@@ -5,6 +5,7 @@ import { storeToRefs } from 'pinia';
 import { useSimulatorStore } from './stores/simulatorStore';
 import type { IoKind } from './types';
 import MotionPlatformView from './components/MotionPlatformView.vue';
+import ArrayOutputView from './components/ArrayOutputView.vue';
 import {
   MOTION_ANALOG_INPUTS,
   MOTION_CONTROL_OUTPUTS,
@@ -34,7 +35,7 @@ function loadBlueprintModule(): Promise<BlueprintModule> {
 // pulling litegraph at scene-bootstrap time.
 const MOTION_PLATFORM_SEED: any = { __iosim_seed__: 'motionPlatform' };
 
-type LayoutMode = 'standard' | 'custom' | 'motion';
+type LayoutMode = 'standard' | 'custom' | 'motion' | 'array';
 type ControlKind = 'switch' | 'momentary' | 'slider' | 'number' | 'stepper' | 'indicator' | 'gauge' | 'encoder' | 'trace';
 type DialogMode = 'builder' | 'import' | 'templates' | 'rules' | 'blueprint' | null;
 type RuleOp = '>=' | '<=' | '==' | '!=';
@@ -2864,6 +2865,7 @@ onBeforeUnmount(() => {
           <button :class="{ active: layoutMode === 'custom' }" @click="layoutMode = 'custom'">自定义</button>
           <button :class="{ active: layoutMode === 'standard' }" @click="layoutMode = 'standard'">标准 IO</button>
           <button :class="{ active: layoutMode === 'motion' }" @click="layoutMode = 'motion'">动感平台</button>
+          <button :class="{ active: layoutMode === 'array' }" @click="layoutMode = 'array'">阵列输出</button>
         </div>
         <div v-if="layoutMode === 'custom'" class="topbar-tabs" role="tablist" aria-label="信号/蓝图切换">
           <button class="topbar-tab" :class="{ active: customTab === 'signals' }" @click="customTab = 'signals'" role="tab" :aria-selected="customTab === 'signals'">信号</button>
@@ -2886,7 +2888,8 @@ onBeforeUnmount(() => {
         </div>
       </header>
 
-      <section v-if="layoutMode === 'custom'" class="custom-layout">
+      <ArrayOutputView v-if="layoutMode === 'array'" :snapshot="snapshot" />
+      <section v-else-if="layoutMode === 'custom'" class="custom-layout">
         <section class="io-panel custom-workspace-panel">
           <!-- Unified toolbar: scene controls (left) + contextual actions (right). -->
           <div class="scene-bar" aria-label="场景与操作">
@@ -3108,7 +3111,7 @@ onBeforeUnmount(() => {
         </section>
         <div ref="motionSplitEl" class="motion-split" :class="{ dragging: motionSplitDragging }" :style="{ '--motion-split': motionSplit + '%' }">
           <section class="motion-pane motion-pane-view">
-            <article class="io-panel platform-panel"><div class="panel-title-row"><div><span class="eyebrow">3D</span><h3>平台姿态三维视图</h3></div></div><MotionPlatformView :io="snapshot?.io ?? null" :motion="snapshot?.motion ?? null" :capabilities="capabilities" /></article>
+            <article class="io-panel platform-panel"><MotionPlatformView :io="snapshot?.io ?? null" :motion="snapshot?.motion ?? null" :capabilities="capabilities" /></article>
           </section>
           <div
             class="motion-divider"

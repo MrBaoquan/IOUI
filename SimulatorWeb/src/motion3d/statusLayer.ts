@@ -44,6 +44,8 @@ export class StatusLayer {
   private readonly emergencyRing: THREE.Mesh;
   private readonly busyRing: THREE.Mesh;
   private readonly gaugeFill: THREE.Mesh;
+  private readonly gauge: THREE.Group;
+  private diagnostics = false;
   private readonly gaugeFillMaterial: THREE.MeshStandardMaterial;
   private readonly disposables: Array<{ dispose(): void }> = [];
   private elapsedMs = 0;
@@ -97,6 +99,7 @@ export class StatusLayer {
 
     // ---- 速度条形表 ----
     const gauge = new THREE.Group();
+    this.gauge = gauge;
     gauge.position.set(options.gauge.x, options.gauge.y, options.gauge.z);
     const plate = this.mesh(this.track(new THREE.BoxGeometry(0.1, options.gauge.height, 0.04)), 0x222a31, 0x000000, 0);
     gauge.add(plate);
@@ -111,6 +114,13 @@ export class StatusLayer {
     gauge.add(this.gaugeFill);
     parents.cabin.add(gauge);
     this.gaugeHeight = options.gauge.height;
+    this.setDiagnostics(false);
+  }
+
+  setDiagnostics(enabled:boolean):void {
+    this.diagnostics=enabled;
+    this.beacon.visible=enabled;this.gauge.visible=enabled;
+    if(!enabled){this.homeRing.visible=false;this.busyRing.visible=false;this.emergencyRing.visible=false;}
   }
 
   private readonly gaugeHeight: number;
@@ -146,17 +156,17 @@ export class StatusLayer {
 
     // 回零环：已回零常亮
     (this.homeRing.material as THREE.MeshBasicMaterial).opacity = status.homed ? 0.85 : 0;
-    this.homeRing.visible = status.homed;
+    this.homeRing.visible = this.diagnostics && status.homed;
 
     // 急停环：脉冲
-    this.emergencyRing.visible = status.emergencyActive;
+    this.emergencyRing.visible = this.diagnostics && status.emergencyActive;
     if (status.emergencyActive) {
       const pulse = 0.35 + 0.45 * (0.5 + 0.5 * Math.sin(this.elapsedMs / 260));
       (this.emergencyRing.material as THREE.MeshBasicMaterial).opacity = pulse;
     }
 
     // 执行中环：旋转
-    this.busyRing.visible = status.busy;
+    this.busyRing.visible = this.diagnostics && status.busy;
     if (status.busy) {
       this.busyRing.rotation.z += dtMs * 0.004;
     }

@@ -207,6 +207,12 @@ namespace
         // SetDeviceDOF (float) 时它是权威值; SetDeviceDO (short, V1) 时由 doStatus 反向填充。
         // 快照以 do_f 暴露, 供新消费方取无损失值; do 保持整型不变, 老消费方零影响。
         std::array<float, kDoCount> doStatusF{};
+        std::array<BYTE, 513> arrayDmxStaged{};
+        std::array<BYTE, 513> arrayDmxOutput{};
+        bool arrayManaged = false;
+        bool arrayEnabled = false;
+        bool arrayReady = false;
+        unsigned long long arrayFrames = 0;
         std::array<BYTE, kDiCount> diStatus{};
         std::array<short, kAdCount> adStatus{};
         std::array<short, kEffectCount> effectStatus{};      // 特效实际状态（DI/AD 反馈源）
@@ -997,6 +1003,10 @@ namespace
                  << ",\"hot\":" << context.effectStatus[4]
                  << ",\"light\":" << context.effectStatus[5]
                  << ",\"vibrate\":" << context.effectStatus[6]
+                 << "},\"array\":{\"simulation\":true,\"managed\":" << (context.arrayManaged ? "true" : "false")
+                 << ",\"enabled\":" << (context.arrayEnabled ? "true" : "false")
+                 << ",\"frames\":" << context.arrayFrames
+                 << ",\"dmx_slots\":" << BuildByteArrayJson(context.arrayDmxOutput.data() + 1, 512)
                  << "},\"motion\":{\"enabled\":" << (context.motionEnabled ? "true" : "false")
                  << ",\"emergency\":" << (context.emergencyStop ? "true" : "false")
                  << ",\"alarm\":" << (context.alarmActive ? "true" : "false")
@@ -1045,6 +1055,7 @@ namespace
                      << "\"protocol_version\":\"simulator-core-v1,motion-channel-v1\","
                      << "\"preset\":\"motion\","
                      << "\"supports_generic_io\":true,"
+                     << "\"array_output\":{\"simulation\":true,\"dmx_slots\":512,\"scalar_slots\":255,\"managed_protocol\":1,\"feedback\":\"simulated\"},"
                      << "\"io_counts\":{\"do\":" << kDoCount << ",\"di\":" << kDiCount << ",\"ad\":" << kAdCount << "},"
                      << "\"supports_io_snapshot\":true,"
                      << "\"supports_io_write\":[\"do\",\"di\",\"ad\"],"
@@ -1116,6 +1127,7 @@ namespace
                      << "{\"name\":\"simulator.command\",\"direction\":\"host_to_plugin\",\"contentType\":\"text/plain\",\"mode\":\"command\"},"
                      << "{\"name\":\"simulator.snapshot\",\"direction\":\"plugin_to_host\",\"contentType\":\"application/json\",\"mode\":\"message\"},"
                      << "{\"name\":\"simulator.io.snapshot\",\"direction\":\"plugin_to_host\",\"contentType\":\"application/json\",\"mode\":\"message\"},"
+                     << "{\"name\":\"array.snapshot\",\"direction\":\"bidirectional\",\"contentType\":\"application/json\",\"mode\":\"request\"},"
                      << "{\"name\":\"_event\",\"direction\":\"plugin_to_host\",\"contentType\":\"application/json\",\"mode\":\"event\"},"
                      << "{\"name\":\"_capabilities\",\"direction\":\"bidirectional\",\"contentType\":\"application/json\",\"mode\":\"request\"},"
                      << "{\"name\":\"_rpc.req\",\"direction\":\"host_to_plugin\",\"contentType\":\"application/json\",\"mode\":\"request\"},"
@@ -1260,6 +1272,8 @@ namespace
             std::array<short, kDoCount> nextStatus = context.doStatus;
             nextStatus[channelIndex] = static_cast<short>(value);
             events = ApplyDoStatusLocked(context, nextStatus.data());
+            // Web/manual writes must update the same high-precision mirror consumed by 3D.
+            context.doStatusF[channelIndex] = static_cast<float>(nextStatus[channelIndex]);
         }
         else if (kind == "di")
         {
@@ -2161,6 +2175,12 @@ namespace
         SetLapBarFeedbackLocked(context, 0, false, 0);
         SetCarrierFeedbackLocked(context, 0, false, 0, false);
         UpdateEffectsLocked(context, true);
+        // Motion reset preserves DMX ownership, staged/output frames and counters.
+        // Synchronize floats after all legacy defaults (including motion-enable).
+        for (size_t index = 0; index < kDoCount; ++index)
+        {
+            context.doStatusF[index] = static_cast<float>(context.doStatus[index]);
+        }
     }
 
     void StartDoorMotionLocked(DeviceContext &context, int targetPercent)
@@ -2955,6 +2975,48 @@ IOUI_API int IOUI_CALL WritePluginChannel(uint8 deviceIndex, const char *channel
     return WithContext(deviceIndex, [deviceIndex, channelName, data, size](DeviceContext &context) -> int
                        {
         const std::string channel(channelName);
+        if (channel == "dmx.managed.protocol.v1") return size == 0 ? 0x444D5831 : 0;
+        if (channel == "dmx.managed.begin.v1" || channel == "dmx.managed.end.v1" || channel == "dmx.managed.resume.v1")
+        {
+            if (size != 0) return 0;
+            std::lock_guard<std::mutex> lock(context.mutex);
+            context.arrayManaged = channel != "dmx.managed.resume.v1";
+            context.arrayEnabled = false; context.arrayReady = false;
+            context.arrayDmxStaged.fill(0);
+            return 1;
+        }
+        if (channel == "dmx.managed.enable.v1")
+        {
+            if (!data || size != 1 || data[0] > 1) return 0;
+            std::lock_guard<std::mutex> lock(context.mutex);
+            if (!context.arrayManaged || (data[0] && !context.arrayReady)) return 0;
+            context.arrayEnabled = data[0] != 0;
+            if (context.arrayEnabled) { context.arrayDmxOutput = context.arrayDmxStaged; ++context.arrayFrames; }
+            return 1;
+        }
+        if (channel == "dmx.frame" || channel == "dmx.managed.step.v1" || channel == "dmx.managed.close.v1")
+        {
+            if (!data || (size != 512 && size != 513)) return 0;
+            const bool close = channel == "dmx.managed.close.v1";
+            const bool step = channel == "dmx.managed.step.v1";
+            std::lock_guard<std::mutex> lock(context.mutex);
+            if ((close || step) && (!context.arrayManaged || (step && !context.arrayEnabled))) return 0;
+            context.arrayDmxStaged[0] = size == 513 ? data[0] : 0;
+            std::memcpy(context.arrayDmxStaged.data() + 1, data + (size == 513 ? 1 : 0), 512);
+            context.arrayReady = !close;
+            if (close || step || context.arrayEnabled || !context.arrayManaged)
+            {
+                context.arrayDmxOutput = context.arrayDmxStaged; ++context.arrayFrames;
+            }
+            if (close) context.arrayEnabled = false;
+            return 1;
+        }
+        if (channel == "array.snapshot")
+        {
+            std::string snapshot;
+            { std::lock_guard<std::mutex> lock(context.mutex); snapshot = BuildSnapshotJson(context); }
+            return context.channelBinding.DispatchText(deviceIndex, "array.snapshot", snapshot);
+        }
         if (channel == ioui::ReservedChannels::Capabilities)
         {
             std::lock_guard<std::mutex> lock(context.mutex);

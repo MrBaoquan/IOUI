@@ -155,6 +155,17 @@ describe('useSimulatorStore', () => {
     expect(store.snapshot?.io.do[1]).toBe(20);
   });
 
+  it('does not rewind newer live motion when inventory HTTP replies with an older snapshot',async()=>{
+    api.instances.mockResolvedValue({instances:[{device_index:1,snapshot:makeSnapshot({6:10})}]});
+    api.capabilities.mockResolvedValue({});
+    const store=useSimulatorStore();await store.start();
+    const ws=FakeWebSocket.instances[0];ws.open();
+    ws.onmessage?.({data:JSON.stringify({type:'snapshot',payload:makeSnapshot({6:80})})});
+    await store.refreshInstances();
+    expect(store.snapshot?.io.do[6]).toBe(80);
+    expect(store.instances[0].snapshot?.io.do[6]).toBe(10);
+  });
+
   it('写入后乐观值在服务端旧快照回写时保持不被覆盖', async () => {
     api.instances.mockResolvedValue({ instances: [{ device_index: 0, snapshot: makeSnapshot({ 1: 0 }) }] });
     const store = useSimulatorStore();

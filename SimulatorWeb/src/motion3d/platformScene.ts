@@ -25,16 +25,24 @@
 // 只读，不回写任何通道。渲染侧做指数阻尼，同时吃掉 20Hz 快照间隔与 DO 的 1° 整数量化。
 
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import type { InteriorStyle } from './premiumInterior';
+import { CinemaProducts, type EquipmentForm } from './cinemaProducts';
+import { PlatformBellows } from './platformBellows';
+import { MotionSmoother, vibrationOffset } from './motionSmoothing';
+import { cinematicEase } from './cameraMotion';
+export type { EquipmentForm } from './cinemaProducts';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { defaultMotionConfig, type MotionConfig } from '../motionConfig';
 import { createIdleTarget, type MotionViewReadout, type MotionViewTarget } from './types';
 import { ROD_BASE_ATTACH_Y, ROD_BASE_CORNERS, ROD_PLATE_ATTACH_Y, ROD_PLATE_CORNERS, computeRodTransform } from './rodKinematics';
 import { StatusLayer } from './statusLayer';
 import { EffectsLayer } from './effectsLayer';
-import { RoomLayer, ROOM } from './roomLayer';
+import { RoomLayer, ROOM, type RoomLayout } from './roomLayer';
+import { carrierPosition, type VenueMode } from './venueConfig';
 import { solvePlatformPose } from './poseSolver';
 
-const SMOOTH_TAU_MS = 90;
 /** 相机 Z 向跟随小车的系数（<1 保留少量相对位移，维持"在动"的观感）。 */
 const CARRIER_CAMERA_FOLLOW = 0.8;
 
@@ -56,6 +64,13 @@ const CARRIER_PRESENTATION_Z = -2.6;
 // 环境特效装在放映厅里（墙面喷头 / 顶棚飘雪与灯带 / 地面雾口 / 壁挂风机与加热器），
 // 不再挂在会随平台移动的 carrier 下面。房间尺寸见 roomLayer.ts 的 ROOM。
 
+
+
+export type ScenePreset = 'cinema' | 'studio' | 'inspection';
+export type RenderQuality = 'balanced' | 'high';
+
+export type CameraPreset = 'platform' | 'wide' | 'mechanism' | 'side' | 'lounge' | 'screen' | 'audience';
+
 export class PlatformScene {
     private readonly canvas: HTMLCanvasElement;
     private readonly renderer: THREE.WebGLRenderer;
@@ -65,6 +80,14 @@ export class PlatformScene {
     private readonly config: MotionConfig;
     private readonly disposables: Array<{ dispose(): void }> = [];
 
+    private readonly products = new CinemaProducts();
+    private readonly bellows = new PlatformBellows();
+    private readonly engineeringAids = new THREE.Group();
+    private diagnostics = false;
+    private equipmentForm: EquipmentForm = 'cinema';
+    private roomLayout: RoomLayout = 'premium';
+    private venueMode: VenueMode = 'track';
+    private readonly trackFurniture = new THREE.Group();
     private readonly carrier = new THREE.Group();
     /** XY 平移级：基准系水平位移，最外层，保证位移不随姿态一起旋转。 */
     private readonly slide = new THREE.Group();
@@ -77,19 +100,38 @@ export class PlatformScene {
 
     private readonly statusLayer: StatusLayer;
     private readonly effectsLayer: EffectsLayer;
+    private readonly effectsRoot = new THREE.Group();
     private readonly room: RoomLayer;
 
     private readonly current: MotionViewTarget = createIdleTarget();
+    private readonly smoother = new MotionSmoother();
+    private elapsedMotionMs=0;
+    private vibrationLevel=0;
     /** 相机当前已跟随的 Z 偏移，用于按增量同步 camera 与 target。 */
     private cameraFocusZ = 0;
+    private cameraPreset: CameraPreset = 'platform';
+    private cameraFlight: {elapsed:number;duration:number;from:THREE.Vector3;to:THREE.Vector3;fromTarget:THREE.Vector3;toTarget:THREE.Vector3;fromFov:number;toFov:number} | null=null;
+    private quality: RenderQuality = 'balanced';
+    private readonly keyLight = new THREE.DirectionalLight(0xffeedc, 2.6);
 
     constructor(canvas: HTMLCanvasElement, config: MotionConfig = defaultMotionConfig()) {
         this.canvas = canvas;
         this.config = config;
         this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+        this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+        this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        this.renderer.toneMappingExposure = 1.15;
+        this.renderer.shadowMap.type = THREE.PCFShadowMap;
         this.renderer.setClearColor(0xeef1f0, 1);
 
         this.scene = new THREE.Scene();
+        const generator = new THREE.PMREMGenerator(this.renderer);
+        const studioEnvironment = new RoomEnvironment();
+        const environment = this.track(generator.fromScene(studioEnvironment, 0.06));
+        this.scene.environment = environment.texture;
+        this.scene.environmentIntensity = 0.5;
+        studioEnvironment.dispose();
+        generator.dispose();
         this.camera = new THREE.PerspectiveCamera(45, 1, 0.1, 200);
         // 默认机位：后端(+Z)偏右的 3/4 俯视，取景以**平台**为主体（房间只作背景）。
         // x 必须小于墙面安装梁(|x|≈5.3)，否则近侧那根长梁正好横在相机前面；
@@ -101,16 +143,26 @@ export class PlatformScene {
         this.controls.enableDamping = true;
         this.controls.dampingFactor = 0.12;
         this.controls.minDistance = 2.5;
-        this.controls.maxDistance = 22;
+        this.controls.maxDistance = 35;
         this.controls.autoRotateSpeed = 0.9;
         this.controls.maxPolarAngle = Math.PI * 0.495;
         this.controls.update();
 
-        this.scene.add(new THREE.AmbientLight(0xffffff, 1.05));
-        const key = new THREE.DirectionalLight(0xffffff, 2.1);
+        this.scene.add(new THREE.HemisphereLight(0xcbdff5, 0x24262b, 0.75));
+        const key = this.keyLight;
+        key.castShadow = true;
+        key.shadow.mapSize.set(2048, 2048);
+        key.shadow.camera.left = -9;
+        key.shadow.camera.right = 9;
+        key.shadow.camera.top = 10;
+        key.shadow.camera.bottom = -10;
+        key.shadow.camera.near = 0.5;
+        key.shadow.camera.far = 35;
+        key.shadow.normalBias = 0.035;
+        key.shadow.bias = -0.00015;
         key.position.set(6, 11, 7);
         this.scene.add(key);
-        const fill = new THREE.DirectionalLight(0xffffff, 0.7);
+        const fill = new THREE.DirectionalLight(0xb7d9ff, 1.2);
         fill.position.set(-7, 5, -6);
         this.scene.add(fill);
 
@@ -133,9 +185,21 @@ export class PlatformScene {
                 gauge: { x: PLATE_W / 2 + 0.03, y: 0.35, z: 0.3, height: 0.7 },
             },
         );
+        this.setDiagnostics(false);
         // 环境特效挂在场景根节点（而不是 carrier）：设备装在厅里，不随平台移动。
-        this.effectsLayer = new EffectsLayer(this.scene, ROOM);
+        this.scene.add(this.effectsRoot);
+        this.effectsLayer = new EffectsLayer(this.effectsRoot, ROOM);
 
+        // Only opaque architecture and machinery cast shadows; particles and glass do not.
+        this.scene.traverse(object => {
+            if (object instanceof THREE.Mesh) {
+                const materials = Array.isArray(object.material) ? object.material : [object.material];
+                object.castShadow = materials.every(material => !material.transparent);
+                object.receiveShadow = object.castShadow;
+            }
+        });
+        this.products.batchStatic();
+        this.setQuality('balanced');
         this.resize();
     }
 
@@ -146,22 +210,22 @@ export class PlatformScene {
 
     private buildModel(): void {
         const railMat = this.track(new THREE.MeshStandardMaterial({ color: 0x717d8a, roughness: 0.85 }));
-        const bodyMat = this.track(new THREE.MeshStandardMaterial({ color: 0x6d7b89, roughness: 0.7 }));
-        const frameMat = this.track(new THREE.MeshStandardMaterial({ color: 0x8b98a4, roughness: 0.6 }));
-        const plateMat = this.track(new THREE.MeshStandardMaterial({ color: 0xa6b3c0, roughness: 0.55, metalness: 0.15 }));
+        const bodyMat = this.track(new THREE.MeshStandardMaterial({ color: 0x29333e, roughness: 0.4, metalness: 0.65 }));
+        const frameMat = this.track(new THREE.MeshStandardMaterial({ color: 0x434f5a, roughness: 0.32, metalness: 0.75 }));
+        const plateMat = this.track(new THREE.MeshStandardMaterial({ color: 0x596672, roughness: 0.45, metalness: 0.6 }));
         const rodMat = this.track(new THREE.MeshStandardMaterial({ color: 0xe4ebf1, roughness: 0.35, metalness: 0.5 }));
-        const seatMat = this.track(new THREE.MeshStandardMaterial({ color: 0x2f6f5c, roughness: 0.75 }));
-        const barMat = this.track(new THREE.MeshStandardMaterial({ color: 0xd08a2e, roughness: 0.5, metalness: 0.25 }));
+        const barMat = this.track(new THREE.MeshStandardMaterial({ color: 0x303944, roughness: 0.45, metalness: 0.35 }));
         const ringMat = this.track(new THREE.MeshStandardMaterial({ color: 0x9aa7b3, roughness: 0.4, metalness: 0.4 }));
         const frontMat = this.track(new THREE.MeshStandardMaterial({ color: 0xd08a2e, roughness: 0.6 }));
 
-        const box = (w: number, h: number, d: number) => this.track(new THREE.BoxGeometry(w, h, d));
-        const cyl = (r: number, h: number) => this.track(new THREE.CylinderGeometry(r, r, h, 16));
+        const box = (w: number, h: number, d: number) => this.track(new RoundedBoxGeometry(w, h, d, 2, Math.min(0.045, w / 5, h / 5, d / 5)));
+        const cyl = (r: number, h: number) => this.track(new THREE.CylinderGeometry(r, r, h, 24));
 
         // 导轨（比原值更窄更浅：太宽太深时会在画面下方形成压住构图的深色斜带）
         const rail = new THREE.Mesh(box(0.34, 0.08, 6.6), railMat);
         rail.position.set(0, 0.04, 0);
-        this.scene.add(rail);
+        this.trackFurniture.add(rail);
+        this.scene.add(this.trackFurniture);
 
         this.scene.add(this.carrier);
 
@@ -192,7 +256,22 @@ export class PlatformScene {
         // 转台方向指示块：位于底座前缘，偏航时一眼看出转了多少
         const yawTab = new THREE.Mesh(box(0.14, 0.05, 0.3), frontMat);
         yawTab.position.set(0, BASE_TOP_Y + 0.02, -(BASE_D / 2 - 0.2));
-        this.turntable.add(yawTab);
+        this.engineeringAids.add(yawTab);
+
+        // Machined flange plates, fixing bolts and service panels make the mechanism readable.
+        const boltGeo = this.track(new THREE.CylinderGeometry(0.035, 0.035, 0.025, 6));
+        for (const [x, z] of ROD_BASE_CORNERS) {
+            const flange = new THREE.Mesh(box(0.34, 0.045, 0.34), frameMat);
+            flange.position.set(x, BASE_TOP_Y + 0.02, z); this.turntable.add(flange);
+            for (const dx of [-0.12, 0.12]) for (const dz of [-0.12, 0.12]) {
+                const bolt = new THREE.Mesh(boltGeo, rodMat);
+                bolt.position.set(x + dx, BASE_TOP_Y + 0.055, z + dz); this.turntable.add(bolt);
+            }
+        }
+        for (const side of [-1, 1]) {
+            const panel = new THREE.Mesh(box(0.02, 0.13, 1.45), frameMat);
+            panel.position.set(side * 1.405, 0.415, 0); this.turntable.add(panel);
+        }
 
         // 四根电缸缸体 + 杆件（缸体随转台，杆件按 cylinders 帧解算）
         for (const [x, z] of ROD_BASE_CORNERS) {
@@ -225,7 +304,9 @@ export class PlatformScene {
         };
         noseArm(0, 0.02, 0.5, 0.62);
         noseArm(0, 0.02, -0.5, 0.62);
-        this.cylinders.add(noseGroup);
+        // Internal orientation aid is reserved for mechanical inspection.
+        noseGroup.visible = false;
+        // Direction arrows are omitted from the product exterior.
 
         // XY 平移台的固定导轨：挂在 carrier（= 基准系），比底座宽出一点才看得见
         for (const z of [-0.5, 0.5]) {
@@ -243,35 +324,22 @@ export class PlatformScene {
         const turntableRing = new THREE.Mesh(this.track(new THREE.TorusGeometry(1.52, 0.03, 8, 64)), ringMat);
         turntableRing.rotation.x = Math.PI / 2;
         turntableRing.position.y = CARRIER_TOP_Y + 0.02;
+        // The circular reference ring was a debugging aid, not a product component.
+        turntableRing.visible=false;
         this.slide.add(turntableRing);
+        this.turntable.add(this.engineeringAids,this.bellows.mesh);
 
-        // 座椅：3 列 × 2 排；靠背在 +Z 侧，乘员面向 -Z（车头）。
-        // 与座舱框架同属 cylinders 刚体，随平台整体运动。
-        for (const rowZ of [-0.45, 0.45]) {
-            for (const seatX of [-0.6, 0, 0.6]) {
-                const cushion = new THREE.Mesh(box(0.5, 0.1, 0.5), seatMat);
-                cushion.position.set(seatX, 0.17, rowZ);
-                this.cylinders.add(cushion);
+        this.cylinders.add(this.products.ride, this.products.pod, this.products.liveRow);
+        this.turntable.add(this.products.skirts);
+        this.scene.add(this.products.auditorium);
+        this.lapBars.push(...this.products.restraints);
 
-                const back = new THREE.Mesh(box(0.5, 0.5, 0.1), seatMat);
-                back.position.set(seatX, 0.42, rowZ + 0.3);
-                this.cylinders.add(back);
-            }
-
-            const pivot = new THREE.Group();
-            pivot.position.set(0, 0.32, rowZ + 0.26);
-            const bar = new THREE.Mesh(cyl(0.03, 1.5), barMat);
-            bar.rotation.z = Math.PI / 2;
-            pivot.add(bar);
-            this.lapBars.push(pivot);
-            this.cylinders.add(pivot);
-        }
     }
 
     /** 用指令/反馈值更新目标态并推进一帧阻尼；dtMs 为距上一帧的毫秒数。 */
     update(target: MotionViewTarget, dtMs: number): MotionViewReadout {
         const stepMs = Math.max(0, Math.min(dtMs, 200));
-        const alpha = 1 - Math.exp(-stepMs / SMOOTH_TAU_MS);
+        this.elapsedMotionMs+=stepMs;
 
         const travel = this.config.travel;
         const clamped =
@@ -286,7 +354,7 @@ export class PlatformScene {
         const limit = (value: number, max: number) => Math.max(-max, Math.min(max, value));
         type NumericTargetKey = { [K in keyof MotionViewTarget]: MotionViewTarget[K] extends number ? K : never }[keyof MotionViewTarget];
         const step = (key: NumericTargetKey, value: number) => {
-            this.current[key] += (value - this.current[key]) * alpha;
+            this.current[key] = this.smoother.step(key,this.current[key],value,stepMs);
         };
 
         step('pitchDeg', limit(target.pitchDeg, travel.pitchDeg));
@@ -320,18 +388,17 @@ export class PlatformScene {
         this.statusLayer.update(target.status, stepMs);
 
         // 震动：叠加在机构位姿上的高频微抖，不累积
-        if (vibration > 0) {
-            const amp = 0.012 * vibration;
-            this.cylinders.position.x += (Math.random() - 0.5) * 2 * amp;
-            this.cylinders.position.y += (Math.random() - 0.5) * 2 * amp;
-            this.cylinders.position.z += (Math.random() - 0.5) * 2 * amp;
-        }
+        this.vibrationLevel+=(vibration-this.vibrationLevel)*(1-Math.exp(-stepMs/70));
+        const shake=vibrationOffset(this.elapsedMotionMs,this.vibrationLevel);
+        this.cylinders.position.x+=shake[0];
+        this.cylinders.position.y+=shake[1];
+        this.cylinders.position.z+=shake[2];
 
-        this.carrier.position.z = CARRIER_PARKED_Z + ((CARRIER_PRESENTATION_Z - CARRIER_PARKED_Z) * this.current.carrierPercent) / 100;
+        this.carrier.position.z = carrierPosition(this.equipmentForm === 'auditorium' ? 'direct' : this.venueMode, this.current.carrierPercent);
         // 相机沿 Z 跟随小车：平台在轨道上前后移动时始终保持居中构图。
         // 相机与 target 同步平移，所以不会改变用户当前的环绕角度与距离；
         // 跟随系数 <1 让平台在画面里仍有轻微位移，保留"在动"的观感。
-        const focusZ = this.carrier.position.z * CARRIER_CAMERA_FOLLOW;
+        const focusZ = (this.cameraPreset === 'wide' || this.cameraPreset === 'lounge' || this.cameraPreset === 'screen' || this.cameraPreset === 'audience') ? 0 : this.carrier.position.z * CARRIER_CAMERA_FOLLOW;
         const focusDelta = focusZ - this.cameraFocusZ;
         if (focusDelta !== 0) {
             this.cameraFocusZ = focusZ;
@@ -347,7 +414,20 @@ export class PlatformScene {
         });
 
         const rodStroke = this.updateRods();
-        this.controls.update();
+        if(this.bellows.mesh.visible)this.bellows.update(this.cylinders.matrix);
+        if(this.cameraFlight){
+            const flight=this.cameraFlight;flight.elapsed+=stepMs;
+            const progress=cinematicEase(flight.elapsed/flight.duration);
+            this.camera.position.lerpVectors(flight.from,flight.to,progress);
+            this.controls.target.lerpVectors(flight.fromTarget,flight.toTarget,progress);
+            this.camera.fov=THREE.MathUtils.lerp(flight.fromFov,flight.toFov,progress);
+            this.camera.updateProjectionMatrix();
+            this.camera.lookAt(this.controls.target);
+            if(progress>=1){this.cameraFlight=null;this.controls.enabled=true;this.controls.update();}
+        } else this.controls.update();
+        this.room.updateScreen(stepMs);
+        this.room.updateCutaway(this.camera.position.y);
+        this.effectsLayer.setOverheadVisible(this.camera.position.y < ROOM.height);
         this.renderer.render(this.scene, this.camera);
         return { clamped, rodStroke };
     }
@@ -382,17 +462,112 @@ export class PlatformScene {
     resize(): void {
         const width = Math.max(1, this.canvas.clientWidth);
         const height = Math.max(1, this.canvas.clientHeight);
-        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        this.renderer.setPixelRatio(this.recordingProfile?1:Math.min(window.devicePixelRatio || 1, this.quality === 'high' ? 2 : 1.25));
         this.renderer.setSize(width, height, false);
         this.camera.aspect = width / height;
+        this.camera.fov = this.cameraPreset === 'screen'
+            ? THREE.MathUtils.radToDeg(2 * Math.atan(Math.max(2.3, 7.6 / this.camera.aspect) / 5.18))
+            : 45;
+        this.camera.updateProjectionMatrix();
+    }
+
+    setPresentationMode(enabled: boolean): void {
+        this.setScenePreset(enabled ? 'cinema' : 'inspection');
+    }
+
+    setScenePreset(preset: ScenePreset): void {
+        this.room.setScenePreset(preset);
+        const dark = preset === 'cinema';
+        this.renderer.setClearColor(dark ? 0x101b27 : preset === 'studio' ? 0xc5cdd3 : 0xeef1f0, 1);
+        this.renderer.toneMappingExposure = dark ? 1.05 : 1.15;
+        this.scene.fog = dark ? new THREE.Fog(0x101b27, 18, 45) : null;
+    }
+
+    setInteriorStyle(style: InteriorStyle): void { this.room.setInteriorStyle(style); }
+
+    setEquipmentForm(form: EquipmentForm): void {
+        this.equipmentForm = form;
+        this.products.setForm(form);
+        this.bellows.setForm(form);
+        this.products.skirts.visible = form !== 'auditorium' && this.roomLayout !== 'service';
+        this.products.auditorium.visible = form === 'auditorium' && this.roomLayout !== 'service';
+        this.room.setAuditorium(form === 'auditorium');
+        this.effectsLayer.setAuditorium(form==='auditorium');
+        this.trackFurniture.visible = form !== 'auditorium' && this.venueMode === 'track';
+        this.updateDiagnosticVisibility();
+    }
+
+    setVenueMode(mode: VenueMode): void {
+        this.venueMode = mode;
+        this.room.setVenueMode(mode);
+        this.trackFurniture.visible = mode === 'track' && this.equipmentForm !== 'auditorium';
+    }
+
+    setLayout(layout: RoomLayout): void {
+        this.roomLayout = layout;
+        this.products.auditorium.visible = this.equipmentForm === 'auditorium' && layout !== 'service';
+        this.products.skirts.visible = this.equipmentForm !== 'auditorium' && layout !== 'service';
+        this.room.setLayout(layout);
+        this.effectsRoot.visible = layout !== 'service';
+        this.updateDiagnosticVisibility();
+    }
+
+    setDiagnostics(enabled:boolean):void {
+        this.diagnostics=enabled;
+        this.updateDiagnosticVisibility();
+    }
+
+    setEquipmentLabels(enabled:boolean):void {this.effectsLayer.setLabelsVisible(enabled);}
+
+    private updateDiagnosticVisibility():void {
+        const enabled=this.diagnostics||this.roomLayout==='service';
+        this.engineeringAids.visible=enabled;
+        this.statusLayer.setDiagnostics(enabled);
+        this.room.setDiagnostics(enabled);
+        this.bellows.mesh.visible=!enabled;
+        this.products.skirts.visible=!enabled&&this.equipmentForm!=='auditorium';
+    }
+
+    setQuality(quality: RenderQuality): void {
+        this.quality = quality;
+        this.renderer.shadowMap.enabled = quality === 'high'&&!this.recordingProfile;
+        this.renderer.shadowMap.needsUpdate = true;
+        this.resize();
+    }
+
+    private recordingProfile=false;
+    setRecordingProfile(enabled:boolean):void {
+        this.recordingProfile=enabled;
+        this.renderer.shadowMap.enabled=!enabled&&this.quality==='high';
+        this.resize();
+    }
+
+    setCameraPreset(preset: CameraPreset): void {
+        const from=this.camera.position.clone(),fromTarget=this.controls.target.clone(),fromFov=this.camera.fov;
+        this.cameraPreset = preset;
+        this.cameraFocusZ = (preset === 'wide' || preset === 'lounge' || preset === 'screen' || preset === 'audience') ? 0 : this.carrier.position.z * CARRIER_CAMERA_FOLLOW;
+        const views: Record<CameraPreset, [number, number, number, number, number?, number?]> = {
+            platform: [4.8,4.1,2.8,2.0,0,-2.6],
+            audience: [5.7, 4.9, 7.7, 2.7, 0, -2.0],
+            wide: [12.0, 10.5, 15.0, 2.1],
+            mechanism: [3.2, 2.1, 3.5, 0.9],
+            side: [5.8,4.6,.8,1.9,0,-2.6],
+            lounge: [4.8, 3.5, 6.1, 1.4, 0, 1],
+            // A wide lens in front of the ride clears seat backs and overhead technical rafts.
+            screen: [0, 2.6, -4.5, 2.6, 0, -9.68],
+        };
+        const [x, y, z, targetY, targetX = 0, targetZ = this.cameraFocusZ] = views[preset];
+        this.camera.position.set(x, y, z + this.cameraFocusZ);
+        this.controls.target.set(targetX, targetY, targetZ);
+        this.resize();
+        this.cameraFlight={elapsed:0,duration:2800,from,to:this.camera.position.clone(),fromTarget,toTarget:this.controls.target.clone(),fromFov,toFov:this.camera.fov};
+        this.camera.position.copy(from);this.controls.target.copy(fromTarget);this.camera.fov=fromFov;
+        this.controls.enabled=false;
         this.camera.updateProjectionMatrix();
     }
 
     resetView(): void {
-        this.cameraFocusZ = this.carrier.position.z * CARRIER_CAMERA_FOLLOW;
-        this.camera.position.set(5.0, 3.6, 4.8 + this.cameraFocusZ);
-        this.controls.target.set(0, 1.3, this.cameraFocusZ);
-        this.controls.update();
+        this.setCameraPreset('platform');
     }
 
     /** 自动环绕：演示时无需手动拖动即可看到机构全貌。 */
@@ -406,10 +581,13 @@ export class PlatformScene {
         this.statusLayer.dispose();
         this.effectsLayer.dispose();
         this.room.dispose();
+        this.products.dispose();
+        this.bellows.dispose();
         for (const resource of this.disposables) {
             resource.dispose();
         }
         this.disposables.length = 0;
+        this.keyLight.shadow.dispose();
         this.renderer.dispose();
     }
 }

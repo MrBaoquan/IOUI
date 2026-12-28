@@ -37,7 +37,8 @@ export const useSimulatorStore = defineStore('simulator', () => {
       selectedIndex.value = instances.value[0].device_index;
     }
     const selected = selectedInstance.value;
-    if (selected?.snapshot) {
+    // Inventory requests can finish after newer live frames. Never rewind the live pose.
+    if (selected?.snapshot && (!snapshot.value || (transport.value !== 'websocket' && transport.value !== 'sse'))) {
       snapshot.value = mergeOptimisticIo(selected.snapshot);
     }
   }

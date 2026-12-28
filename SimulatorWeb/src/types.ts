@@ -31,6 +31,13 @@ export interface SimulatorSnapshot {
   plugin_name: string;
   preset: string;
   io: SimulatorIoSnapshot;
+  array?: {
+    simulation: boolean;
+    managed: boolean;
+    enabled: boolean;
+    frames: number;
+    dmx_slots: number[];
+  };
   motion?: SimulatorMotionSnapshot;
   door: {
     position_percent: number;
