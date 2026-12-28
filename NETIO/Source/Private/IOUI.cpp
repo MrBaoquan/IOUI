@@ -20,6 +20,7 @@
 #include "Paths.hpp"
 #include "Util.hpp"
 #include "NetIoServers.hpp"
+#include "HubRelay.hpp"
 
 namespace dh = DevelopHelper;
 
@@ -52,6 +53,7 @@ struct DeviceContext
 	std::shared_ptr<NetIO> netIO; // 仅在 protocol=udp 时创建
 	std::vector<short> lastDOStatus;
 	Event event;
+	netio_hub::HubRelay hubRelay;
 
 	std::string protocol = "udp"; // udp | tcp | ws
 
@@ -149,6 +151,7 @@ static constexpr const char *kChannelOut = "out";
 
 // 保留通道名
 static constexpr const char *kChannelPeers = "_peers";						// 请求 peers 快照
+static constexpr const char *kChannelHub = "_hub";						// Hub 中继: payload = JSON {target,payload,ttlMs,idempotencyKey}
 static constexpr const char *kChannelSendTo = "_sendto";					// 定向发送: payload = "ip:port\n<frame>"
 static constexpr const char *kChannelSelf = "_self";						// 设置自身 name/tags/role: payload = JSON
 static constexpr const char *kChannelEvent = ioui::ReservedChannels::Event; // 插件→宿主 事件推送: JSON
@@ -264,6 +267,7 @@ static std::string BuildCapabilitiesJson(const DeviceContext &ctx)
 											  {{"name", kChannelOut}, {"direction", "host_to_plugin"}, {"contentType", "application/json"}, {"mode", "stream"}},
 											  {{"name", kChannelPeers}, {"direction", "bidirectional"}, {"contentType", "application/json"}, {"mode", "request"}},
 											  {{"name", kChannelSelf}, {"direction", "host_to_plugin"}, {"contentType", "application/json"}, {"mode", "command"}},
+											  {{"name", kChannelHub}, {"direction", "host_to_plugin"}, {"contentType", "application/json"}, {"mode", "command"}},
 											  {{"name", kChannelSendTo}, {"direction", "host_to_plugin"}, {"contentType", "text/plain+json"}, {"mode", "command"}},
 											  {{"name", kChannelEvent}, {"direction", "plugin_to_host"}, {"contentType", "application/json"}, {"mode", "event"}},
 											  {{"name", kChannelCapabilities}, {"direction", "bidirectional"}, {"contentType", "application/json"}, {"mode", "request"}},
@@ -1765,6 +1769,34 @@ IOUI_API int IOUI_CALL WritePluginChannel(uint8 deviceIndex, const char *channel
 		return 1;
 	}
 
+	// 保留通道: "_hub" — 有界、带 TTL/幂等键的屏幕定向中继。
+	if (std::strcmp(channelName, kChannelHub) == 0)
+	{
+		try
+		{
+			auto request = nlohmann::json::parse(ioui::BytesToString(data, size));
+			std::string target = request.value("target", std::string());
+			std::string payload = request.contains("payload") && request["payload"].is_string()
+				? request["payload"].get<std::string>()
+				: request.value("payload", nlohmann::json::object()).dump();
+			int64_t ttlMs = request.value("ttlMs", 5000LL);
+			std::string key = request.value("idempotencyKey", std::string());
+			auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+				std::chrono::system_clock::now().time_since_epoch()).count();
+			if (!ctx.hubRelay.Enqueue(target, payload, nowMs, ttlMs, key)) return 0;
+			auto ready = ctx.hubRelay.DrainReady(nowMs);
+			for (const auto &message : ready)
+			{
+				std::string routed = message.target + "\n" + message.payload;
+				if (WritePluginChannel(deviceIndex, kChannelSendTo,
+					reinterpret_cast<const BYTE *>(routed.data()),
+					static_cast<unsigned int>(routed.size())) == 0)
+					return 0;
+			}
+			return 1;
+		}
+		catch (...) { return 0; }
+	}
 	// 保留通道: "_sendto" — 定向发送; payload 第一行 = "ip:port" 或 "sid:<sid>", 其后为 frame
 	if (std::strcmp(channelName, kChannelSendTo) == 0)
 	{

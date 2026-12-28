@@ -28,6 +28,7 @@
     <None Include="Source\Module.def" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="Source\Private\HubRelay.hpp" />
     <ClInclude Include="Source\Private\WsServer.hpp" />
     <ClInclude Include="Source\Private\NetIoServers.hpp" />
     <ClInclude Include="Source\Public\NetIO.h" />
