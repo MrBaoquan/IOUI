@@ -268,3 +268,13 @@ ModelManifest.xml
 # FAKE - F# Make
 .fake/
 *.exe
+
+# Local outputs and workstation settings
+/SimulatorWeb/.tmp-build/
+/Config/Simulator/web/
+/NETIO/Tests/IouiHubHarness/runtime-multiprocess-*/
+/.tmp/
+**/Binaries/
+**/[Vv][0-9]*.[0-9]*.[0-9]*/
+*.binlog
+workspace.local.json
