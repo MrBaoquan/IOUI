@@ -1,4 +1,4 @@
-﻿/** Copyright (c) 2018 Hefei And Technology Co.,Ltd
+/** Copyright (c) 2018 Hefei And Technology Co.,Ltd
  *  Author: MrBaoquan
  *  CreateTime: 2018-5-16 10:44
  *  Email: mrma617@gmail.com
@@ -927,6 +927,15 @@ void queryModbusRegistersThread(uint8 deviceIndex) {
     _writeThread.join();
 }
 
+IOUI_API int IOUI_CALL SetPluginRuntimeRoot(const char *runtimeRoot)
+{
+    if (!runtimeRoot || runtimeRoot[0] == '\0')
+    {
+        return 0;
+    }
+    DevelopHelper::Paths::Instance().SetRuntimeRoot(runtimeRoot);
+    return 1;
+}
 IOUI_API int __stdcall OpenDevice(uint8 deviceIndex)
 {
     std::string path = DevelopHelper::Paths::Instance().GetModuleDir();
@@ -1429,3 +1438,4 @@ IOUI_API int __stdcall GetDeviceAD_INT(uint8 deviceIndex, int32_t* OutADStatus)
 IOUI_API int __stdcall RefreshStreamingData(uint8 deviceIndex, BYTE* Data, unsigned int Size) {
     return 0;
 }
+

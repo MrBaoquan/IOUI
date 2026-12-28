@@ -131,13 +131,22 @@ namespace ioui
 
         int Dispatch(uint8 deviceIndex, const char* channelName, const BYTE* data, unsigned int size) const
         {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (!dispatcher_ || !channelName || !data || size == 0)
+            // Never invoke foreign host code while holding the dispatcher mutex. The
+            // callback may re-enter SetDispatcher/teardown paths; copying the function
+            // pointer and user data first avoids lock inversion and lifetime races.
+            Dispatcher dispatcher = nullptr;
+            void* userData = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                dispatcher = dispatcher_;
+                userData = userData_;
+            }
+            if (!dispatcher || !channelName || !data || size == 0)
             {
                 return 0;
             }
 
-            dispatcher_(deviceIndex, channelName, data, size, userData_);
+            dispatcher(deviceIndex, channelName, data, size, userData);
             return 1;
         }
 

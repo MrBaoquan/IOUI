@@ -95,6 +95,7 @@ int ChairDevManager::Reset()
 {
 	chDevice->Pose = MPVec3::Zero();
 	chDevice->Offset = MPVec3::Zero();
+	chDevice->Angle = 0.f;
 	return this->DoAction();
 }
 

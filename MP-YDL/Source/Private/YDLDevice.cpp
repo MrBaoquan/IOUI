@@ -911,7 +911,10 @@ bool YDLDevice::SendGameState(const std::string& state)
     currentGameState = state;
     std::string para = "{\"GameState\":\"" + state + "\"}";
     std::string msg = BuildNetMsgJson(YDLCmd::GameState, para);
-    return SendToRemote(msg.c_str(), static_cast<int>(msg.size()));
+    const bool sent = SendToRemote(msg.c_str(), static_cast<int>(msg.size()));
+    YDL_LOGI("MP-YDL [GameState][OUT] state=%s remote=%s:%d result=%d wire=%s\n",
+             state.c_str(), remoteIP.c_str(), remotePort, sent ? 1 : 0, msg.c_str());
+    return sent;
 }
 bool YDLDevice::SendPlatformEffect(const std::string& effectType, bool isOpen, int intensity, const std::string& customFlagID)
 {
@@ -1126,7 +1129,7 @@ void YDLDevice::HandleReceivedMessage(const std::string& content)
             std::string st;
             if (TryGetJsonString(para, "GameState", st))
                 currentGameState = st;
-
+            YDL_LOGI("MP-YDL [GameState][IN] state=%s wire=%s\n", st.c_str(), content.c_str());
             // 另存一份"播控端回发的状态" —— 只由本处写, 供 DI 回读。
             // currentGameState 会被 SendGameState 写, 拿它做输入通道是自环。
             {

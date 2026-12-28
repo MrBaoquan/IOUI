@@ -56,12 +56,12 @@ IOUI_API int __stdcall CloseDevice(uint8 deviceIndex)
 	return PCI8735_ReleaseDevice(_handle) ? 1 : 0;
 }
 
-IOUI_API int __stdcall SetDeviceDO(uint8 deviceIndex, BYTE* InDOStatus)
+IOUI_API int __stdcall SetDeviceDO(uint8 deviceIndex, short* InDOStatus)
 {
     return 0;
 }
 
-IOUI_API int __stdcall GetDeviceDO(uint8 deviceIndex, BYTE* OutDOStatus)
+IOUI_API int __stdcall GetDeviceDO(uint8 deviceIndex, short* OutDOStatus)
 {
     return 0;
 }

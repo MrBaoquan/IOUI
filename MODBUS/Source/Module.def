@@ -2,6 +2,7 @@ LIBRARY
 EXPORTS
 
 Initialize = _Initialize@0
+SetPluginRuntimeRoot = _SetPluginRuntimeRoot@4
 OpenDevice = _OpenDevice@4
 CloseDevice = _CloseDevice@4
 SetDeviceDO = _SetDeviceDO@8
@@ -9,3 +10,4 @@ GetDeviceDO = _GetDeviceDO@8
 GetDeviceDI = _GetDeviceDI@8
 GetDeviceAD_INT = _GetDeviceAD_INT@8
 RefreshStreamingData = _RefreshStreamingData@12
+

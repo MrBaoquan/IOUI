@@ -8,6 +8,7 @@ Plugins of IOToolkit
 - MediaPipe 插件接入样例: [MediaPipe插件接入样例.md](MediaPipe插件接入样例.md)
 - MediaPipe 最小 C++ 骨架: [MediaPipe插件最小C++骨架.md](MediaPipe插件最小C++骨架.md)
 - NETIO Channel 对接指南: [Config/NETIO/NETIO_Channel对接指南.md](Config/NETIO/NETIO_Channel对接指南.md)
+- MP-KML 科美伦平台接入说明: [MP-KML/docs/MP-KML-Protocol.md](MP-KML/docs/MP-KML-Protocol.md)
 
 ## 通用代码沉淀
 

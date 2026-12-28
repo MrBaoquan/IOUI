@@ -470,6 +470,37 @@ static std::string BuildCapabilitiesJson()
       "ad": [5],
       "note": "指令回显 (非实测): 原厂协议未提供平台状态查询; 这些值等于最近一次下发命令, 不代表硬件真实状态"
     }
+  },
+  "motion": {
+    "channel_range": [
+      { "channel": "OAxis_06", "min": 0, "max": 1000, "unit": "" }
+    ],
+    "ui": {
+      "axes": [
+        {
+          "channel": 6,
+          "key": "OAxis_06",
+          "label": "升沉 / 电缸",
+          "unit": "",
+          "min": 0,
+          "max": 1000,
+          "step": 10,
+          "neutral": 0,
+          "presets": [300, 500, 800]
+        }
+      ],
+      "feedback": {
+        "di": [
+          { "key": "Button_00", "label": "SystemReady", "role": "ready" },
+          { "key": "Button_05", "label": "Fault", "role": "fault" },
+          { "key": "Button_46", "label": "FeedbackAlive", "role": "link" }
+        ],
+        "ad": [
+          { "key": "Axis_05", "label": "ActualZ", "unit": "", "scale": 1 }
+        ]
+      },
+      "notes": "影动力无回中标准命令；电缸工程量为 0..1000。"
+    }
   }
 })";
     const std::string placeholder = "__SAFE_STOP_SETTLE_MS__";

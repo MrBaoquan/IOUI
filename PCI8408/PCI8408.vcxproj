@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" ToolsVersion="14.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -81,7 +81,7 @@
     <OutDir>$(SolutionDir)Binaries\Win64\Debug\</OutDir>
     <IntDir>$(SolutionDir)Binaries\Win64\Debug\Temp\</IntDir>
     <TargetName>IOUI-Win64-$(ProjectName)</TargetName>
-    <IncludePath>E:\VisualStudioProjects\2015\IOUI\PCI8408\Source\Public;$(IncludePath)</IncludePath>
+    <IncludePath>$(ProjectDir)Source\Public;$(IncludePath)</IncludePath>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
     <LinkIncremental>false</LinkIncremental>
@@ -132,7 +132,6 @@
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <DelayLoadDLLs>pci8408.dll</DelayLoadDLLs>
-      <ModuleDefinitionFile />
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">

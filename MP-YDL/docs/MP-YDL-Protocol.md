@@ -36,7 +36,7 @@
 |---|---|---|---|
 | DO[6] | heave | `Cylinder HeightRatioList` | 电缸升降，值域 0..1000 → YDL 0.0..1.0 |
 | DO[16] | water | `PlatformEffect Water` | 喷水，非 0 即开 |
-| DO[18] | wind | `PlatformEffect Wind` | 风扇，非 0 即开 |
+| DO[18] | wind | `CustomMixEffect FanStrength` | 风扇风速：0=关，1=满速，2..100=2..100% |
 | DO[20] | hot | `PlatformEffect Hot` | 热风，非 0 即开 |
 | DO[22] | vibrate | `PlatformEffect RoadFeelShake` | 震动，非 0 即开 |
 | DO[24] | scent | `CustomMixEffect SmellOpen` | 香味，非 0 即开 |
@@ -48,6 +48,31 @@
 | DO[48] | shoot (hw_aux_1) | `PlatformEffect Shoot` | 射击/被击中动作反馈，非 0 即开 |
 | DO[49] | action (hw_aux_2) | `PlatformEffect Action` | 通用动作反馈 (Attacked/CustomActionEffect/Pose)，非 0 即开 |
 
+### 风扇风速
+
+原厂协议中 `CustomMixEffect.EffectData.FanStrength` 是 `float (0–1)`。当前 MP-YDL 的 DO[18] 映射为：
+
+- `0` → `FanStrength=0`（关闭）
+- `1` → `FanStrength=1`（兼容旧的“开=满速”语义）
+- `2..100` → `FanStrength=0.02..1.0`
+- `>100` → 截断为 `1.0`
+
+因此 IOStudio 若要编排风速，风机轨道必须是浮点轨：
+
+```json
+{
+  "role": "wind",
+  "channel": "OAxis_18",
+  "value_type": "float",
+  "engineering_range": 100,
+  "neutral": 0
+}
+```
+
+门控 `level` 使用归一化值：`0.35` → DO[18]=35 → `FanStrength=0.35`。
+推荐使用固定档位（`fade_ms=0`），避免连续 ramp 在每帧值变化时高频发送 UDP。
+
+注意：`DI[18]` 只反馈风机开/关，不反馈真实风速；DO[18] 可回读最后下发档位。风机不支持反向。
 说明:
 - 所有通道均为边沿触发: 值变化时才发送指令，重复写入相同值不会重复发送。
 - 环境特效放在环境特效域，游戏动作放在硬件扩展域，符合统一协议分区约定。
@@ -284,3 +309,18 @@ IOStudio (C#)
 > 说明：第一轮把“未转义的**非法**报文”修成“转义字符串”，两种外层都是合法 JSON，
 > 区别只在 `Para` 的值是“字符串”还是“对象”。以本轮为准。
 > 验收用例 `test_ydl_link.py` / `test_ydl_closed_loop.py` 已改为断言“`Para` 是对象”。
+
+
+## GameState 双向日志 (2026-10-29)
+
+按原厂协议 V1.0.09 §2/§5.2，`GamePlatform_GameState` 为双向命令。插件现在对
+`Ready`、`GameOver` 以及其它 GameState 统一记录 wire 级入站/出站：
+
+```text
+MP-YDL [GameState][OUT] state=Ready remote=127.0.0.1:30120 result=1 wire={"Cmd":"GamePlatform_GameState","Para":{"GameState":"Ready"}}
+MP-YDL [GameState][IN] state=Ready wire={"Cmd":"GamePlatform_GameState","Para":{"GameState":"Ready"}}
+```
+
+- `OUT.result=1` 表示 `send_to` 成功；`0` 表示发送失败。
+- `IN` 保留原厂原始 JSON，便于核对 `Para` 是嵌套对象还是旧式字符串。
+- 编排层仍负责会话序号、ACK 窗口匹配和 `Player.log` 审计记录；插件不解释业务会话。

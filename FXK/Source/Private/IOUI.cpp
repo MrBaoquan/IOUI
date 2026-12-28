@@ -231,7 +231,24 @@ namespace
             << "{\"name\":\"_capabilities\",\"direction\":\"bidirectional\",\"contentType\":\"application/json\",\"mode\":\"request\"},"
             << "{\"name\":\"_rpc.req\",\"direction\":\"host_to_plugin\",\"contentType\":\"application/json\",\"mode\":\"request\"},"
             << "{\"name\":\"_rpc.res\",\"direction\":\"plugin_to_host\",\"contentType\":\"application/json\",\"mode\":\"response\"}"
-            << "]";
+            << "],"
+            << "\"motion\":{"
+            << "\"channel_range\":["
+            << "{\"channel\":\"OAxis_01\",\"min\":" << -context.poseLimits[Pitch] << ",\"max\":" << context.poseLimits[Pitch] << ",\"unit\":\"deg\"},"
+            << "{\"channel\":\"OAxis_02\",\"min\":" << -context.poseLimits[Yaw] << ",\"max\":" << context.poseLimits[Yaw] << ",\"unit\":\"deg\"},"
+            << "{\"channel\":\"OAxis_03\",\"min\":" << -context.poseLimits[Roll] << ",\"max\":" << context.poseLimits[Roll] << ",\"unit\":\"deg\"}"
+            << "],"
+            << "\"ui\":{"
+            << "\"axes\":["
+            << "{\"channel\":1,\"key\":\"OAxis_01\",\"label\":\"俯仰\",\"unit\":\"°\",\"min\":" << -context.poseLimits[Pitch] << ",\"max\":" << context.poseLimits[Pitch] << ",\"step\":0.5,\"neutral\":0,\"presets\":[2,-2]},"
+            << "{\"channel\":2,\"key\":\"OAxis_02\",\"label\":\"偏航\",\"unit\":\"°\",\"min\":" << -context.poseLimits[Yaw] << ",\"max\":" << context.poseLimits[Yaw] << ",\"step\":0.5,\"neutral\":0,\"presets\":[2,-2]},"
+            << "{\"channel\":3,\"key\":\"OAxis_03\",\"label\":\"横滚\",\"unit\":\"°\",\"min\":" << -context.poseLimits[Roll] << ",\"max\":" << context.poseLimits[Roll] << ",\"step\":0.5,\"neutral\":0,\"presets\":[2,-2]}"
+            << "],"
+            << "\"reset\":{\"channel\":9,\"key\":\"OAxis_09\",\"label\":\"回中复位\"},"
+            << "\"feedback\":{\"di\":[{\"key\":\"Button_00\",\"label\":\"SystemReady\",\"role\":\"ready\"}],\"ad\":[]},"
+            << "\"notes\":\"FXK 无 Z/位移轴；门控反馈请在输出调试/接口调试查看。\""
+            << "}"
+            << "}";
 
         if (context.enablePlayerPort)
         {
@@ -895,7 +912,7 @@ IOUI_API int __stdcall WritePluginChannel(uint8 deviceIndex, const char* channel
     return 0;
 }
 
-IOUI_API int __stdcall SetPluginChannelDispatcher(uint8 deviceIndex, void* dispatcher, void* userData)
+IOUI_API int __stdcall SetPluginChannelDispatcher(uint8 deviceIndex, PluginChannelDispatcher dispatcher, void* userData)
 {
     std::lock_guard<std::mutex> contextsLock(g_contextsMutex);
     auto it = g_contexts.find(deviceIndex);
@@ -906,7 +923,5 @@ IOUI_API int __stdcall SetPluginChannelDispatcher(uint8 deviceIndex, void* dispa
 
     DeviceContext& context = it->second;
     std::lock_guard<std::mutex> lock(context.mutex);
-    // dispatcher 由宿主以 void* 传入 (跨 DLL ABI), 需按函数指针类型还原。
-    return context.channelBinding.SetDispatcher(
-        reinterpret_cast<ioui::PluginChannelBinding::Dispatcher>(dispatcher), userData);
+    return context.channelBinding.SetDispatcher(dispatcher, userData);
 }
